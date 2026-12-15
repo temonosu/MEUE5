@@ -1,0 +1,333 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Fire Flipbook",
+    "category": "Flipbook",
+    "description": "Stylised looping campfire: a flickering fuel shape (fire_source) drives a 2D smoke/fire sim (fire_sim) whose temperature is colourised by fire_ramp and exported as an 8x8 SubUV atlas (T_Fire_SubUV8x8, 256 px cells) plus a motion-vector atlas (T_Fire_MV). Tweak fire_sim cooling/buoyancy for flame height, turbulence/vorticity for more tongues, $SEED for a new take, and the fire_ramp keys for other colours. In UE5 use a Niagara sprite emitter with SubImage Size 8x8 and Sub UV animation, and a translucent or additive material using the flipbook motion-vector blend (MV strength = the export's mv_max_displacement)."
+  },
+  "settings": {
+    "name": "Fire",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0,
+      "SPEED": 1.0
+    }
+  },
+  "display_node": "edge_fade",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "fire_sim",
+      "type": "sim.smoke2d",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Flame height = buoyancy / cooling (raise cooling for shorter flames). turbulence + vorticity = more tongues. substeps 2 avoids horizontal banding. Starts 30 frames early so frame 0 is already burning. Change $SEED for a new take, $SPEED to slow down.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "start_frame": {
+          "expr": "$FSTART-30"
+        },
+        "substeps": 2,
+        "time_scale": {
+          "expr": "$SPEED"
+        },
+        "source_center": [
+          0.5,
+          0.86
+        ],
+        "source_radius": 0.09,
+        "source_density": 1.0,
+        "source_temperature": 1.5,
+        "source_velocity": [
+          0.0,
+          -0.2
+        ],
+        "source_noise": 0.3,
+        "buoyancy": 5.0,
+        "gravity": 0.0,
+        "wind": [
+          0.0,
+          0.0
+        ],
+        "vorticity": 6.0,
+        "turbulence": 3.0,
+        "turbulence_scale": 12.0,
+        "dissipation": 1.5,
+        "cooling": 4.0,
+        "velocity_damping": 1.5,
+        "pressure_iterations": 40,
+        "boundary": "open",
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "fire_source",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "fire_ramp",
+      "type": "img.ramp",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Temperature -> colour + alpha. Shift the keys to restyle (blue gas flame, green magic fire); key alpha sets the soft smoky tips.",
+      "params": {
+        "source": "luminance",
+        "color_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "pos": 0.08,
+              "value": [
+                0.25,
+                0.02,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "pos": 0.2,
+              "value": [
+                0.8,
+                0.12,
+                0.01,
+                0.6
+              ]
+            },
+            {
+              "pos": 0.45,
+              "value": [
+                1.0,
+                0.42,
+                0.05,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.75,
+              "value": [
+                1.0,
+                0.78,
+                0.3,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.97,
+                0.85,
+                1.0
+              ]
+            }
+          ]
+        },
+        "preserve_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_sim",
+            "output": "temperature"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "fire_flipbook_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "8x8 SubUV, 256 px cells (2048 atlas) + motion vectors (T_Fire_MV) for smooth Niagara SubUV blending. loop_blend 8 cross-fades the end into the start for a loopable fire.",
+      "params": {
+        "name": "Fire",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 8,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": true,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "edge_fade",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "fire_source",
+      "type": "img.wrangle",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Fuel shape: a/b = half width/height of the burning base, c = flicker speed. Paint any shape here (logs, a line, a ring) to change the fire's footprint.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "code": "// wide flickering ellipse at the bottom; a/b = half width/height, c = flicker speed\nvector2 p = @uv - set(0.5, 0.8);\nfloat e = length(set(p.x / ch(\"a\").x, p.y / ch(\"b\").x));\nfloat base = 1 - smoothstep(0.3, 1.0, e);\nfloat n = noise(set(@uv.x * 6, @Time * 2.5 * ch(\"c\").x, 0.5));\n@C = set(1,1,1,1) * base * fit(n, 0.3, 0.7, 0.3, 1.4);",
+        "a": 0.28,
+        "b": 0.08,
+        "c": {
+          "expr": "$SPEED"
+        },
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "edge_fade",
+      "type": "img.wrangle",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Fades alpha to 0 near the cell border so no frame clips. a = fade width.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "code": "// fade alpha to 0 near the cell border (a = fade width in UV) so the sprite never clips\nfloat m = smoothstep(0, ch(\"a\").x, @uv.x) * smoothstep(0, ch(\"a\").x, 1 - @uv.x) * smoothstep(0, ch(\"a\").x * 2, @uv.y) * smoothstep(0, ch(\"a\").x * 0.5, 1 - @uv.y);\n@C.a *= m;",
+        "a": 0.12,
+        "b": 0.0,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_ramp",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

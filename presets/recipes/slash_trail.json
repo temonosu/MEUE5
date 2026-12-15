@@ -1,0 +1,432 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Slash Trail",
+    "category": "Mesh",
+    "description": "A crescent sword-slash mesh (geo.slash) with U running along the swing and V from the inner to the outer edge, vertex Alpha fading the tail and head and vertex colour tinting the blade towards a white-hot cutting edge, plus a tileable greyscale streak mask. Tweak arc radius/arc_angle/width and width_ramp for the silhouette, swing_tilt for the swing plane, edge_color for the tint and streak_noise/contrast for the texture. In UE5 use an unlit additive or translucent material: Texture(UV + time * pan speed in U) x VertexColor.rgb x VertexColor.a, and animate a U-offset or erode threshold from a Niagara Mesh Renderer dynamic parameter."
+  },
+  "settings": {
+    "name": "SlashTrail",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 31,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {}
+  },
+  "display_node": "swing_tilt",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "arc",
+      "type": "geo.slash",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Shape of the slash: radius / arc_angle / width; width_ramp = thickness along the swing (u), alpha_ramp = tail-to-head fade.",
+      "params": {
+        "radius": 1.6,
+        "arc_angle": 210.0,
+        "width": 0.6,
+        "width_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.4,
+              "value": 0.5
+            },
+            {
+              "pos": 0.72,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "segments": 64,
+        "rows": 4,
+        "cone_angle": 10.0,
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 0.55
+            },
+            {
+              "pos": 0.7,
+              "value": 1.0
+            },
+            {
+              "pos": 0.92,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "edge_color",
+      "type": "geo.color",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Vertex colour across the blade (v): inner = tint, outer cutting edge = white-hot.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.03,
+                0.18,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.6,
+              "value": [
+                0.25,
+                0.65,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.92,
+              "value": [
+                0.85,
+                0.95,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "write_alpha": false,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "arc",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "swing_tilt",
+      "type": "geo.transform",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Tilt of the swing plane.",
+      "params": {
+        "translate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotate": [
+          0.0,
+          0.0,
+          -25.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "uniform_scale": 1.0,
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "invert": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "edge_color",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "export_mesh",
+      "type": "out.mesh",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "SM_SlashTrail: u along the swing (pan the texture in U), v inner->outer edge; Alpha = head/tail fade, Cd = edge tint.",
+      "params": {
+        "name": "SlashTrail",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "swing_tilt",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "streak_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Streak breakup; stretch.x < 1 makes long streaks along U.",
+      "params": {
+        "width": 512,
+        "height": 256,
+        "basis": "perlin",
+        "fractal": "ridged",
+        "scale": 10.0,
+        "stretch": [
+          0.04,
+          1.0
+        ],
+        "octaves": 3,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 3,
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "streak_blur",
+      "type": "img.directionalblur",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "params": {
+        "angle": 0.0,
+        "distance": 24.0,
+        "samples": 32,
+        "wrap": "repeat"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "edge_gradient",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "Falloff across the blade (V): bright cutting edge at V=1.",
+      "params": {
+        "width": 512,
+        "height": 256,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.35,
+              "value": 0.3
+            },
+            {
+              "pos": 0.75,
+              "value": 0.75
+            },
+            {
+              "pos": 0.93,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.8
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "combine",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "mode": "multiply",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "edge_gradient",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "contrast",
+      "type": "img.levels",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "in_black/in_white = how broken-up the streaks look.",
+      "params": {
+        "in_black": 0.03,
+        "in_white": 0.6,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "combine",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "export_tex",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "T_SlashTrail_Streak: greyscale mask, wraps in U for panning. Multiply with vertex colour/alpha in the material.",
+      "params": {
+        "name": "SlashTrail_Streak",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "contrast",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,301 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Caustics Tile",
+    "category": "Flipbook",
+    "description": "Seamlessly looping, tileable underwater caustics: two Worley F2-F1 layers evolving in opposite directions with loop_period (cells_a / cells_b) are turned into thin light lines, added, warped and baked into an 8x8 greyscale SubUV atlas T_Caustics_SubUV8x8 (256 px cells, each cell tiles). Change the layer scales for caustic size, lines_a/lines_b in_white and gamma for line width/sharpness and $SEED for a new pattern. In UE5 use it in a light function or a deferred decal projected onto underwater surfaces: World-aligned UVs (tiling), a SubUV/Flipbook node driven by Time * 30 / 64 for the frame, and multiply into emissive/light colour; sample twice at different scales for extra richness."
+  },
+  "settings": {
+    "name": "Caustics",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "caustics",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "cells_a",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Caustic layer A: Worley F2-F1 evolving through offset.z 0 -> 2 over the range with loop_period 2, so the last frame flows into the first. scale = cell count.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "basis": "worley_f2f1",
+        "fractal": "fbm",
+        "scale": 4.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 1,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          {
+            "expr": "2 * ($F - $FSTART) / max($NFRAMES, 1)"
+          }
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true,
+        "loop_period": 2,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "cells_b",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Layer B: different scale, evolves backwards (z 2 -> 0) - two layers crossing give the caustic look.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "basis": "worley_f2f1",
+        "fractal": "fbm",
+        "scale": 5.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 1,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.37,
+          0.21,
+          {
+            "expr": "2 - 2 * ($F - $FSTART) / max($NFRAMES, 1)"
+          }
+        ],
+        "seed": {
+          "expr": "$SEED + 1"
+        },
+        "tileable": true,
+        "loop_period": 2,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "lines_a",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Cell borders -> light lines. in_white = line width, gamma = sharpness (same on lines_b).",
+      "params": {
+        "in_black": 0.0,
+        "in_white": 0.15,
+        "gamma": 2.5,
+        "out_black": 1.0,
+        "out_white": 0.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "cells_a",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "lines_b",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "params": {
+        "in_black": 0.0,
+        "in_white": 0.15,
+        "gamma": 2.5,
+        "out_black": 1.0,
+        "out_white": 0.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "cells_b",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "caustic_mix",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "mode": "add",
+        "opacity": 0.8,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "lines_a",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "lines_b",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "caustic_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Wobbles the lines so they are not straight Voronoi edges.",
+      "params": {
+        "strength": 0.02,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 0,
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "caustic_mix",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "caustic_soften",
+      "type": "img.blur",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "radius": 0.8,
+        "wrap": "repeat",
+        "channels": "rgba"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "caustic_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "caustics",
+      "type": "img.levels",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Final brightness / contrast (displayed).",
+      "params": {
+        "in_black": 0.05,
+        "in_white": 1.3,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "caustic_soften",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "caustics_out",
+      "type": "out.flipbook",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "comment": "8x8 SubUV greyscale (256 px cells, every cell tiles), wrap addressing; loops seamlessly over 64 frames (the noise loops by itself, so loop = on marks the flipbook as looping in the manifest without any cross-fade).",
+      "params": {
+        "name": "Caustics",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": true,
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "motion_vectors": false,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "wrap",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "caustics",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

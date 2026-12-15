@@ -1,0 +1,325 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Swirl Vector Field",
+    "category": "Vector Field",
+    "description": "A 32^3 Niagara vector field (FIELD_SIZE metres, sitting on the ground) made of a vortex with suction and updraft plus divergence-free curl-noise turbulence, exported as VF_SwirlField.fga; the display node shows streamlines seeded near the ground and coloured by speed. Tweak vortex strength/pull/lift/radius for the shape of the whirl, turbulence amplitude/frequency and the swirl_field weight for the breakup, and the FIELD_SIZE global for the bounds. In UE5 add a 'Sample Vector Field' (or 'Apply Vector Field') module to a Niagara emitter, assign the imported vector field and scale its intensity; it also suits tornado debris, magic auras and leaves."
+  },
+  "settings": {
+    "name": "SwirlField",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 47,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "FIELD_SIZE": 4.0
+    }
+  },
+  "display_node": "speed_color",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "vortex",
+      "type": "vol.vortex",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Main swirl around +Y: strength = spin, pull = suction to the axis, lift = updraft, radius/falloff = size of the core.",
+      "params": {
+        "resolution": 32,
+        "size": [
+          {
+            "expr": "$FIELD_SIZE"
+          },
+          {
+            "expr": "$FIELD_SIZE"
+          },
+          {
+            "expr": "$FIELD_SIZE"
+          }
+        ],
+        "center": [
+          0.0,
+          {
+            "expr": "$FIELD_SIZE/2"
+          },
+          0.0
+        ],
+        "axis": "y",
+        "strength": 2.0,
+        "pull": 0.5,
+        "lift": 1.0,
+        "radius": 1.2,
+        "falloff": 1.0
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "turbulence",
+      "type": "vol.curlnoise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Divergence-free breakup; amplitude = how chaotic, frequency = eddy size.",
+      "params": {
+        "resolution": 32,
+        "size": [
+          {
+            "expr": "$FIELD_SIZE"
+          },
+          {
+            "expr": "$FIELD_SIZE"
+          },
+          {
+            "expr": "$FIELD_SIZE"
+          }
+        ],
+        "center": [
+          0.0,
+          {
+            "expr": "$FIELD_SIZE/2"
+          },
+          0.0
+        ],
+        "frequency": 0.7,
+        "amplitude": 0.7,
+        "octaves": 2,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 3,
+        "tileable": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "swirl_field",
+      "type": "vol.combine",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "weight = amount of turbulence added to the vortex.",
+      "params": {
+        "operation": "add",
+        "weight": 0.6
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "vortex",
+            "output": "volume"
+          }
+        ],
+        "b": [
+          {
+            "node": "turbulence",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "export_field",
+      "type": "out.vectorfield",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "VF_SwirlField.fga (32^3, bounds in UE centimetres).",
+      "params": {
+        "name": "SwirlField"
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "swirl_field",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "flow_lines",
+      "type": "geo.streamlines",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "comment": "Preview: streamlines traced through the field.",
+      "params": {
+        "count": 160,
+        "steps": 160,
+        "step_size": 0.05,
+        "seed": 1
+      },
+      "inputs": {
+        "seeds": [
+          {
+            "node": "seed_ring",
+            "output": "points"
+          }
+        ],
+        "field": [
+          {
+            "node": "swirl_field",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "speed_color",
+      "type": "geo.color",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Colour by speed (blue slow -> yellow fast).",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "attribute",
+        "attribute": "speed",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.1,
+                0.2,
+                0.9,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                0.2,
+                0.9,
+                0.8,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.95,
+                0.6,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "write_alpha": false,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "speed_norm",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "seed_ring",
+      "type": "geo.pointcloud",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "Preview: streamline start points near the ground.",
+      "params": {
+        "shape": "disk",
+        "count": 90,
+        "size": [
+          3.2,
+          0.3,
+          3.2
+        ],
+        "center": [
+          0.0,
+          0.15,
+          0.0
+        ],
+        "seed": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "speed_norm",
+      "type": "geo.attribremap",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Normalises speed to 0-1 for the colour ramp (preview only).",
+      "params": {
+        "name": "speed",
+        "auto_range": true,
+        "input_range": [
+          0.0,
+          1.0
+        ],
+        "output_range": [
+          0.0,
+          1.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "clamp": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "flow_lines",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

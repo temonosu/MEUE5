@@ -1,0 +1,572 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Dissolve Noise Pack",
+    "category": "Texture",
+    "description": "A 512x512 tileable channel-packed mask texture T_DissolveNoisePack (linear, Masks compression): R = soft fbm clouds, G = Worley cells, B = horizontal streaks for U-panning, A = a full-range dissolve/erosion threshold map (fbm + cells, warped). Tweak each generator's scale/seed (or $SEED for all), erosion_mix opacity for a more cellular burn, and dissolve_map levels for the threshold range; dissolve_preview shows the animated burn the map produces. In UE5 sample it once with Sampler Type Masks and drive a dissolve with Opacity Mask = step(DissolveAmount, A) and an emissive burn edge from 1 - smoothstep(DissolveAmount, DissolveAmount + EdgeWidth, A); R/G/B serve as erosion, breakup or panning-noise layers."
+  },
+  "settings": {
+    "name": "DissolveNoisePack",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 47,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "dissolve_preview",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "soft_fbm",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "R: soft fbm clouds. scale = blob count; soft_fbm_levels sets the contrast.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 4.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 6,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "soft_fbm_levels",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.25,
+        "in_white": 0.75,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "soft_fbm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "worley_cells",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "G: Worley cells (bright centres). Use for cellular / scale / crystal breakup; scale = cell count, jitter = regularity.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "worley_f1",
+        "fractal": "fbm",
+        "scale": 6.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 1,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 1"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "streak_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "B: horizontal streaks (stretch [1,5] + streak_blur) for panning along U in trails/beams. Change stretch / blur distance for longer or thinner streaks.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 2.0,
+        "stretch": [
+          1.0,
+          5.0
+        ],
+        "octaves": 3,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 2"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "erosion_mix",
+      "type": "img.blend",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Dissolve map = fbm + 35% Worley cells (opacity = how cellular the burn pattern is), warped by erosion_warp.",
+      "params": {
+        "mode": "normal",
+        "opacity": 0.35,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "soft_fbm",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "worley_cells",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "erosion_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "strength": 0.04,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 3"
+        },
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_mix",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "dissolve_levels",
+      "type": "img.levels",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.3,
+        "in_white": 0.7,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "mask_pack",
+      "type": "img.channelpack",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {
+        "r_source": "luminance",
+        "g_source": "luminance",
+        "b_source": "luminance",
+        "a_source": "luminance",
+        "r_default": 0.0,
+        "g_default": 0.0,
+        "b_default": 0.0,
+        "a_default": 1.0,
+        "width": 512,
+        "height": 512
+      },
+      "inputs": {
+        "r": [
+          {
+            "node": "soft_fbm_levels",
+            "output": "image"
+          }
+        ],
+        "g": [
+          {
+            "node": "worley_cells",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "streak_levels",
+            "output": "image"
+          }
+        ],
+        "a": [
+          {
+            "node": "dissolve_map",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "mask_pack_out",
+      "type": "out.texture",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "comment": "T_DissolveNoisePack: linear (sRGB off), Masks compression, wrap addressing.",
+      "params": {
+        "name": "DissolveNoisePack",
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": false,
+        "compression": "masks",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "mask_pack",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "streak_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "in_black": 0.32,
+        "in_white": 0.7,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "streak_blur",
+      "type": "img.directionalblur",
+      "pos": [
+        220.0,
+        200.0
+      ],
+      "params": {
+        "angle": 0.0,
+        "distance": 48.0,
+        "samples": 48,
+        "wrap": "repeat"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "dissolve_preview",
+      "type": "img.wrangle",
+      "pos": [
+        1100.0,
+        100.0
+      ],
+      "comment": "Preview only (not exported): A thresholded by a = 0..1 over the frame range with a burn edge of width b - exactly what the UE material does.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "code": "// preview of a threshold-driven dissolve: a = dissolve amount (animated 0..1 over the range), b = burn edge width\nfloat v = @C.r;\nfloat t = ch(\"a\").x;\nfloat alpha = smoothstep(t, t + 0.01, v);\nfloat edge = 1 - smoothstep(t, t + ch(\"b\").x, v);\nvector col = lerp(set(0.2, 0.22, 0.26), set(1.0, 0.45, 0.05), edge);\n@C = set(col.x, col.y, col.z, alpha);",
+        "a": {
+          "expr": "fit($F, $FSTART, max($FEND, $FSTART + 1), -0.05, 1.0)"
+        },
+        "b": 0.08,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "dissolve_map",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "dissolve_map",
+      "type": "img.ramp",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "A: threshold map. This ramp is a histogram equalisation (keys at the deciles of dissolve_levels) so a linear 0..1 dissolve parameter removes the same area per step. Re-derive the keys if you change the noises or $SEED.",
+      "params": {
+        "source": "luminance",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.2392,
+              "value": [
+                0.1,
+                0.1,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.3098,
+              "value": [
+                0.2,
+                0.2,
+                0.2,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.3686,
+              "value": [
+                0.3,
+                0.3,
+                0.3,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.4235,
+              "value": [
+                0.4,
+                0.4,
+                0.4,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.4745,
+              "value": [
+                0.5,
+                0.5,
+                0.5,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5176,
+              "value": [
+                0.6,
+                0.6,
+                0.6,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5608,
+              "value": [
+                0.7,
+                0.7,
+                0.7,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.6118,
+              "value": [
+                0.8,
+                0.8,
+                0.8,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.6902,
+              "value": [
+                0.9,
+                0.9,
+                0.9,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "preserve_alpha": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "dissolve_levels",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

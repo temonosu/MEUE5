@@ -1,0 +1,515 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Shockwave Ring",
+    "category": "Texture",
+    "description": "Radial shockwave as a static channel-packed texture T_Shockwave_Masks (R = streaky ring with a bright leading edge, G = noise erosion/threshold map biased to break up from the inside out, B = soft distortion mask), built in unwrapped space and wrapped with img.polar. It is a static texture plus erosion map rather than a flipbook because the expansion is just a scale over time: one 512 px texture stays sharp at any size, any duration and any easing, and the erosion runs in the shader; shock_preview shows the animated result. In UE5 put it on a camera-facing sprite or flat quad in Niagara, scale it up with an ease-out curve over the particle life and use Opacity = R * smoothstep(Age, Age + Softness, G) (additive emissive with a colour parameter); feed B into a refraction/distortion offset for heat haze."
+  },
+  "settings": {
+    "name": "Shockwave",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 31,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "shock_preview",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "ring_profile",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Ring cross-section in unwrapped (rect) space: top = centre, bottom = outer edge. Move the keys to change ring width / put the bright leading edge elsewhere; keep the last key 0 so the ring never touches the texture border.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.55,
+              "value": 0.0
+            },
+            {
+              "pos": 0.8,
+              "value": 0.3
+            },
+            {
+              "pos": 0.875,
+              "value": 1.0
+            },
+            {
+              "pos": 0.915,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "radial_streaks",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Radial streak detail: stretch x = number of streaks around the ring.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 4.0,
+        "stretch": [
+          6.0,
+          0.5
+        ],
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "streak_contrast",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.3,
+        "in_white": 0.7,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "radial_streaks",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "ring_rect",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "mode": "multiply",
+        "opacity": 0.7,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "ring_profile",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "streak_contrast",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "ring_polar",
+      "type": "img.polar",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "mode": "rect_to_polar",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "radius": 0.5
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ring_rect",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "erosion_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 6.0,
+        "stretch": [
+          2.0,
+          1.0
+        ],
+        "octaves": 5,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 5"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 7,
+      "name": "erosion_bias",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        300.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 512,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.55
+        ],
+        "end": [
+          0.5,
+          0.92
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "erosion_rect",
+      "type": "img.blend",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Erosion threshold = noise + radial bias (opacity = how strictly it erodes from the inside out).",
+      "params": {
+        "mode": "normal",
+        "opacity": 0.45,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "erosion_noise",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "erosion_bias",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "erosion_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "in_black": 0.2,
+        "in_white": 0.8,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_rect",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "erosion_polar",
+      "type": "img.polar",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "params": {
+        "mode": "rect_to_polar",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "radius": 0.5
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_levels",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "distortion_mask",
+      "type": "img.blur",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "radius": 10.0,
+        "wrap": "black",
+        "channels": "rgba"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ring_polar",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "shock_pack",
+      "type": "img.channelpack",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "R = ring mask, G = erosion threshold map, B = soft distortion mask (for a refraction / heat-haze pass).",
+      "params": {
+        "r_source": "luminance",
+        "g_source": "luminance",
+        "b_source": "luminance",
+        "a_source": "luminance",
+        "r_default": 0.0,
+        "g_default": 0.0,
+        "b_default": 0.0,
+        "a_default": 1.0,
+        "width": 512,
+        "height": 512
+      },
+      "inputs": {
+        "r": [
+          {
+            "node": "ring_polar",
+            "output": "image"
+          }
+        ],
+        "g": [
+          {
+            "node": "erosion_polar",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "distortion_mask",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "shock_preview",
+      "type": "img.wrangle",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "comment": "Preview only: quad scale 0.3 -> 1 with ease-out while R is eroded by G with threshold = age. Same maths as the UE material.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "code": "// preview: the quad grows 30% -> 100% (ease-out) while the ring erodes with the G threshold map. a = normalised age 0..1, b = erosion edge softness\nfloat age = ch(\"a\").x;\nfloat s = lerp(0.3, 1.0, 1 - pow(1 - age, 3));\nvector2 q = set(0.5, 0.5) + (@uv - set(0.5, 0.5)) / s;\nvector4 m = tex(0, q.x, q.y);\nfloat inside = step(abs(q.x - 0.5), 0.5) * step(abs(q.y - 0.5), 0.5);\nfloat keep = smoothstep(age, age + ch(\"b\").x, m.y);\nfloat v = m.x * keep * inside;\nvector col = lerp(set(0.2, 0.6, 1.0), set(1.0, 1.0, 1.0), v) * v * 1.5;\n@C = set(col.x, col.y, col.z, 1);",
+        "a": {
+          "expr": "fit($F, $FSTART, max($FEND, $FSTART + 1), 0, 1)"
+        },
+        "b": 0.06,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "shock_pack",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "shock_out",
+      "type": "out.texture",
+      "pos": [
+        1320.0,
+        100.0
+      ],
+      "comment": "T_Shockwave_Masks: linear masks, clamp addressing (it is a radial sprite, not a tile).",
+      "params": {
+        "name": "Shockwave_Masks",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "masks",
+        "address": "clamp",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "shock_pack",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

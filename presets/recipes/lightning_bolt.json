@@ -1,0 +1,520 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Lightning Bolt",
+    "category": "Mesh",
+    "description": "A branching lightning bolt (geo.lightning, clipped at the ground) swept into crossed ribbons so it reads from any angle, with U along each strand, V across, Alpha fading the branch tips, a new shape every 2 frames from the seed expression, three frozen variants exported as separate meshes, and a greyscale core/halo glow texture. Change the SEED global (or the bolt seed expression) for other shapes, bolt amplitude/roughness/branches for the jaggedness, ribbon width for the thickness and tip_fade for the colour. In UE5 put the three meshes in one Niagara Mesh Renderer (random mesh index), use an additive unlit material Texture x VertexColor x emissive strength with a fast U pan, and kill each particle after 2-4 frames for a flicker."
+  },
+  "settings": {
+    "name": "LightningBolt",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 23,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "tip_fade",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "bolt",
+      "type": "geo.lightning",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Bolt path. seed = SEED + one new shape every 2 frames; amplitude/roughness = jaggedness, branches/branch_length for forks.",
+      "params": {
+        "start": [
+          0.0,
+          4.0,
+          0.0
+        ],
+        "end": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "subdivisions": 6,
+        "amplitude": 0.45,
+        "roughness": 0.55,
+        "branches": 5,
+        "branch_length": 0.4,
+        "branch_angle": 30.0,
+        "seed": {
+          "expr": "$SEED + floor($F / 2)"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "ribbon",
+      "type": "geo.sweep",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Cross ribbons readable from any side. width = bolt thickness (branches get half via the point width).",
+      "params": {
+        "mode": "cross",
+        "width": 0.28,
+        "width_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 0.8
+            },
+            {
+              "pos": 1.0,
+              "value": 0.25
+            }
+          ]
+        },
+        "columns": 8,
+        "twist": 0.0,
+        "up": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "uv_mode": "normalized",
+        "uv_scale": 1.0
+      },
+      "inputs": {
+        "curve": [
+          {
+            "node": "ground_clip",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "tip_fade",
+      "type": "geo.color",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Colour/alpha along each strand (curveu): fades the branch tips.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "curveu",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.75,
+                0.85,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.45,
+                0.55,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 0.9
+            },
+            {
+              "pos": 1.0,
+              "value": 0.15
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ribbon",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "variant_a",
+      "type": "geo.timeshift",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Freezes the animated bolt at frame 0 (seed SEED). variant_b/c use frames 2/4 = the next two seeds.",
+      "params": {
+        "frame": 0.0,
+        "integer_frames": false
+      },
+      "inputs": {
+        "input": [
+          {
+            "node": "tip_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "variant_b",
+      "type": "geo.timeshift",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "params": {
+        "frame": 2.0,
+        "integer_frames": false
+      },
+      "inputs": {
+        "input": [
+          {
+            "node": "tip_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "variant_c",
+      "type": "geo.timeshift",
+      "pos": [
+        880.0,
+        200.0
+      ],
+      "params": {
+        "frame": 4.0,
+        "integer_frames": false
+      },
+      "inputs": {
+        "input": [
+          {
+            "node": "tip_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "export_bolt_a",
+      "type": "out.mesh",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "SM_LightningBolt_A/B/C: three shapes for random mesh selection in Niagara. U along each strand, V across each of the two crossed ribbons.",
+      "params": {
+        "name": "LightningBolt_A",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "variant_a",
+            "output": "output"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "export_bolt_b",
+      "type": "out.mesh",
+      "pos": [
+        1100.0,
+        100.0
+      ],
+      "params": {
+        "name": "LightningBolt_B",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "variant_b",
+            "output": "output"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "export_bolt_c",
+      "type": "out.mesh",
+      "pos": [
+        1100.0,
+        200.0
+      ],
+      "params": {
+        "name": "LightningBolt_C",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "variant_c",
+            "output": "output"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "core_profile",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Glow profile across the ribbon (V): hot core in the middle, soft halo.",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 0.12
+            },
+            {
+              "pos": 0.45,
+              "value": 0.6
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 0.55,
+              "value": 0.6
+            },
+            {
+              "pos": 0.7,
+              "value": 0.12
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "flicker_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "params": {
+        "width": 256,
+        "height": 64,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 8.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 3,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 5,
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "flicker_levels",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.2,
+        "in_white": 0.7,
+        "gamma": 1.0,
+        "out_black": 0.55,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flicker_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "glow",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "mode": "multiply",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "core_profile",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "flicker_levels",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "export_tex",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "T_LightningBolt_Glow: hot core + halo across V, flicker along U (pan U fast).",
+      "params": {
+        "name": "LightningBolt_Glow",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "glow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "ground_clip",
+      "type": "geo.clip",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Cuts branches that would go under the ground plane.",
+      "params": {
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "direction": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "keep": "above"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "bolt",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

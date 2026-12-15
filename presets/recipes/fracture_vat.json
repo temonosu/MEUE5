@@ -1,0 +1,233 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Fracture Explosion (Rigid VAT)",
+    "category": "Destruction",
+    "description": "A stone pillar Voronoi-fractured into 28 chunks (inner crack faces marked in vertex colour) that is blown apart by geo.explode with spin, gravity and ground contact, baked to a rigid-body vertex animation texture set (position + rotation textures, SM_PillarFracture_VAT rest mesh with uv2 lookup, JSON and .ush) plus the intact pillar mesh. Change pillar size, fracture count/gap and the SEED global for the break pattern, and explode center/strength/up_bias/spin/start_frame for the blast. In UE5 swap the intact mesh for the VAT mesh at the impact frame and paste the exported PillarFracture_VAT.ush into a material Custom node (inputs UV2 = TexCoord[1], LocalPos, Frame, PosTex and RotTex as listed in its header) connected to World Position Offset, with Frame = seconds since the impact * 30 (the project fps; the snippet clamps at the last of the 60 frames), e.g. from a material parameter or a Niagara dynamic parameter; the JSON holds the same decode values."
+  },
+  "settings": {
+    "name": "PillarFracture",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 59,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "explode",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "pillar",
+      "type": "geo.box",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Object to break: size in metres, sitting on the ground.",
+      "params": {
+        "size": [
+          0.8,
+          2.4,
+          0.8
+        ],
+        "center": [
+          0.0,
+          1.2,
+          0.0
+        ],
+        "divisions": 1
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "fracture",
+      "type": "geo.voronoifracture",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "count = number of chunks, SEED global = crack pattern, gap = visible crack width.",
+      "params": {
+        "count": 28,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "gap": 0.006,
+        "min_thickness": 0.02
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pillar",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "explode",
+      "type": "geo.explode",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Blast: center = impact point (pieces fly away from it), strength = speed, spin = deg/s tumble, start_frame = moment of impact.",
+      "params": {
+        "center": [
+          0.3,
+          0.9,
+          0.4
+        ],
+        "strength": 3.5,
+        "randomness": 0.35,
+        "up_bias": 0.35,
+        "spin": 300.0,
+        "gravity": -9.8,
+        "start_frame": {
+          "expr": "$FSTART + min(6, $NFRAMES/4)"
+        },
+        "delay_by_distance": 0.0,
+        "ground": true,
+        "ground_y": 0.0,
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "inside_color",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "export_vat",
+      "type": "out.vat",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Rigid VAT: position + rotation textures over the frame range, rest mesh SM_PillarFracture_VAT with uv2 lookup.",
+      "params": {
+        "name": "PillarFracture",
+        "mode": "rigid",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "position_format": "exr16",
+        "normals": true,
+        "max_width": 4096,
+        "loop": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "explode",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "export_intact",
+      "type": "out.mesh",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Unbroken mesh to show before the impact (swap to the VAT mesh at start_frame).",
+      "params": {
+        "name": "Pillar_Intact",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pillar",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "inside_color",
+      "type": "geo.color",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Vertex colour: outer faces = stone grey, fresh inner crack faces = warm (use Cd as a mask for an inner-face material).",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "attribute",
+        "attribute": "inside",
+        "color_ramp": {
+          "interp": "constant",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.55,
+                0.53,
+                0.5,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                0.8,
+                0.62,
+                0.45,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "write_alpha": false,
+        "class": "vertex",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "fracture",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

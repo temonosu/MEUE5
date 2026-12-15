@@ -1,0 +1,581 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Tornado Mesh",
+    "category": "Mesh",
+    "description": "Two nested, twisted and leaning funnel meshes (geo.tube -> taper -> twist -> bend) whose UVs run around the funnel (U) and from top to ground (V), with vertex colour and Alpha fading the rim and the ground contact, plus a tileable RGBA streak texture (RGB shading, A opacity). Change the HEIGHT global, funnel_profile (ground/top radius and flare ramp), spin_twist angle, lean angle and inner_scale for the silhouette, and streak_noise/contrast for the wisps. In UE5 use a two-sided translucent (or additive) unlit material that pans the texture in U for rotation and in V for the updraft, multiplied by VertexColor and a fresnel fade; spawn it with a Niagara Mesh Renderer and rotate the mesh around Z for extra motion."
+  },
+  "settings": {
+    "name": "Tornado",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "HEIGHT": 4.0
+    }
+  },
+  "display_node": "lean",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "funnel",
+      "type": "geo.tube",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Base cylinder: HEIGHT global = tornado height (m); columns/rows = resolution.",
+      "params": {
+        "radius": [
+          1.0,
+          1.0
+        ],
+        "height": {
+          "expr": "$HEIGHT"
+        },
+        "rows": 24,
+        "columns": 32,
+        "arc": [
+          0.0,
+          360.0
+        ],
+        "caps": false,
+        "center": [
+          0.0,
+          {
+            "expr": "$HEIGHT/2"
+          },
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "funnel_profile",
+      "type": "geo.taper",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Funnel silhouette: scale_start = radius at the ground, scale_end = radius at the top, ramp = flare.",
+      "params": {
+        "axis": "y",
+        "scale_start": 0.15,
+        "scale_end": 1.3,
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 0.25
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "funnel",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "spin_twist",
+      "type": "geo.twist",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Twist bakes a spiral into the UV lines so a U-pan reads as rotation.",
+      "params": {
+        "axis": "y",
+        "angle": 240.0,
+        "origin": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mask": ""
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "funnel_profile",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "lean",
+      "type": "geo.bend",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "comment": "Lean of the column.",
+      "params": {
+        "axis": "y",
+        "direction": "x",
+        "angle": 18.0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "layers",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "outer_fade",
+      "type": "geo.color",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Outer dust layer colour / opacity along the height (uv_y).",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.75,
+                0.72,
+                0.65,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.45,
+                0.42,
+                0.38,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.15,
+              "value": 0.6
+            },
+            {
+              "pos": 0.8,
+              "value": 0.6
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spin_twist",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "inner_scale",
+      "type": "geo.transform",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "Inner layer: smaller and rotated so the two layers do not line up.",
+      "params": {
+        "translate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotate": [
+          0.0,
+          137.0,
+          0.0
+        ],
+        "scale": [
+          0.6,
+          0.97,
+          0.6
+        ],
+        "uniform_scale": 1.0,
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "invert": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spin_twist",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "inner_fade",
+      "type": "geo.color",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                1.0,
+                0.97,
+                0.9,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.7,
+                0.65,
+                0.58,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.2,
+              "value": 0.8
+            },
+            {
+              "pos": 0.85,
+              "value": 0.8
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "inner_scale",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "layers",
+      "type": "geo.merge",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {},
+      "inputs": {
+        "geometry": [
+          {
+            "node": "outer_fade",
+            "output": "geometry"
+          },
+          {
+            "node": "inner_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "export_mesh",
+      "type": "out.mesh",
+      "pos": [
+        1540.0,
+        0.0
+      ],
+      "comment": "SM_Tornado: two nested funnel layers. U = around (pan U = rotation), V = top(0) to ground(1) (pan V = rising). Alpha fades top and bottom.",
+      "params": {
+        "name": "Tornado",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "lean",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "streak_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 8.0,
+        "stretch": [
+          0.3,
+          1.0
+        ],
+        "octaves": 5,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 7,
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "wisp_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "params": {
+        "strength": 0.03,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 0,
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "streak_blur",
+      "type": "img.directionalblur",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "angle": 0.0,
+        "distance": 20.0,
+        "samples": 32,
+        "wrap": "repeat"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "wisp_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "contrast",
+      "type": "img.levels",
+      "pos": [
+        660.0,
+        200.0
+      ],
+      "comment": "in_black/in_white = how much of the funnel is see-through between the streaks.",
+      "params": {
+        "in_black": 0.42,
+        "in_white": 0.6,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "export_tex",
+      "type": "out.texture",
+      "pos": [
+        1100.0,
+        100.0
+      ],
+      "comment": "T_Tornado_Streaks: tileable; RGB = streak shading, A = opacity mask.",
+      "params": {
+        "name": "Tornado_Streaks",
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": false,
+        "compression": "default",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "color",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "pack_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "pack_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "comment": "RGB = soft streak shading, A = opacity mask (contrast).",
+      "params": {
+        "r_source": "luminance",
+        "g_source": "luminance",
+        "b_source": "luminance",
+        "a_source": "luminance",
+        "r_default": 0.0,
+        "g_default": 0.0,
+        "b_default": 0.0,
+        "a_default": 1.0,
+        "width": 512,
+        "height": 512
+      },
+      "inputs": {
+        "r": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ],
+        "g": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ],
+        "a": [
+          {
+            "node": "contrast",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

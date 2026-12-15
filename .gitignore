@@ -1,0 +1,15 @@
+# Build trees (cmake -B build, build-<module>, ...)
+/build*/
+
+# Output of `vfxtool --selftest` when run without a directory
+/vfxtool-selftest/
+
+# Tool and editor state
+.omc/
+.claude/
+__pycache__/
+*.pyc
+.DS_Store
+imgui.ini
+.vscode/
+.idea/

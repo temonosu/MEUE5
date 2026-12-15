@@ -1,0 +1,502 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Magic Aura (Column + Rising Rings)",
+    "category": "Mesh",
+    "description": "A character aura made of an open, slightly flared column and three stacked, shrinking ground rings, all with flow-aligned UVs (column: U around, V top to ground; rings: radial U around, V inner to outer) and vertex colour + Alpha fades, plus a tileable greyscale rising-streak texture. Change the RADIUS global to fit the character, column height/radius, ring_stack count/spacing/scale, the fade ramps for colour, and flame_noise/streak_levels for the texture. In UE5 attach both meshes to the character (or spawn them with Niagara Mesh Renderers) with an additive two-sided material: streak texture panned in -V on the column and in U on the rings, multiplied by VertexColor and an emissive intensity; scale the rings up and fade them over time for a power-up pulse."
+  },
+  "settings": {
+    "name": "MagicAura",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 31,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "RADIUS": 0.7
+    }
+  },
+  "display_node": "preview_aura",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "column",
+      "type": "geo.tube",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Aura column around the character: RADIUS global (m), height, slightly wider at the top. U around, V top(0) -> ground(1).",
+      "params": {
+        "radius": [
+          {
+            "expr": "$RADIUS*1.15"
+          },
+          {
+            "expr": "$RADIUS"
+          }
+        ],
+        "height": 2.0,
+        "rows": 6,
+        "columns": 32,
+        "arc": [
+          0.0,
+          360.0
+        ],
+        "caps": false,
+        "center": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "column_fade",
+      "type": "geo.color",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Colour/alpha up the column: transparent top, strong at the feet.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.3,
+                0.6,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.6,
+                0.95,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.65,
+              "value": 0.55
+            },
+            {
+              "pos": 0.95,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.6
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "column",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "export_column",
+      "type": "out.mesh",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "SM_MagicAura_Column: U around, V top(0)->ground(1); pan the streak texture in -V.",
+      "params": {
+        "name": "MagicAura_Column",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "column_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "ring",
+      "type": "geo.disk",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "One flat ring (radial UV: U around, V inner->outer).",
+      "params": {
+        "inner_radius": {
+          "expr": "$RADIUS*1.1"
+        },
+        "outer_radius": {
+          "expr": "$RADIUS*1.45"
+        },
+        "segments": 48,
+        "rings": 2,
+        "arc": [
+          0.0,
+          360.0
+        ],
+        "uv_mode": "radial",
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "ring_stack",
+      "type": "geo.array",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Rising rings: count, spacing (translate.y) and shrink per ring (scale).",
+      "params": {
+        "mode": "linear",
+        "count": 3,
+        "translate": [
+          0.0,
+          0.55,
+          0.0
+        ],
+        "rotate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": 0.85,
+        "radius": 1.0,
+        "axis": "y"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "ring_fade",
+      "type": "geo.color",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "comment": "Soft band across each ring.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.5,
+                0.85,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.25,
+                0.5,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.35,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_stack",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "export_rings",
+      "type": "out.mesh",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "name": "MagicAura_Rings",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_lift",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "flame_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "Rising streaks (stretched along V); tileable.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 8.0,
+        "stretch": [
+          1.0,
+          0.15
+        ],
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 4,
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "flame_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        220.0,
+        200.0
+      ],
+      "params": {
+        "strength": 0.03,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 0,
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flame_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "streak_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        200.0
+      ],
+      "params": {
+        "in_black": 0.35,
+        "in_white": 0.8,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flame_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "export_tex",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Pan in -V on the column for rising energy, in U on the rings for spin.",
+      "params": {
+        "name": "MagicAura_Streaks",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_levels",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "ring_lift",
+      "type": "geo.transform",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "Lifts the rings 3 cm so the lowest one does not z-fight with the floor.",
+      "params": {
+        "translate": [
+          0.0,
+          0.03,
+          0.0
+        ],
+        "rotate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "uniform_scale": 1.0,
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "invert": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "preview_aura",
+      "type": "geo.merge",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "comment": "Preview only: both meshes together.",
+      "params": {},
+      "inputs": {
+        "geometry": [
+          {
+            "node": "column_fade",
+            "output": "geometry"
+          },
+          {
+            "node": "ring_lift",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

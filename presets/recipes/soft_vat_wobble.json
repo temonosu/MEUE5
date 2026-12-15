@@ -1,0 +1,237 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Waving Flag (Soft VAT)",
+    "category": "Animation",
+    "description": "A 2 x 1.25 m banner (28x16 grid, pivot at the top corner where it attaches to the pole) deformed by a looping wind-wave wrangle (travelling folds, secondary ripples and a drooping free corner, all in whole cycles of the frame range) and baked to a looping soft-body vertex animation texture set (position + normal textures, SM_FlagWave_VAT rest mesh with uv2 lookup, JSON and .ush). Tweak wind_wave a (waves along the flag), b (fold depth) and c (droop), cloth size/resolution, and the frame range for the loop length. In UE5 paste the exported FlagWave_VAT.ush into a material Custom node (inputs UV2 = TexCoord[1], Frame, PosTex = T_FlagWave_VAT_Pos; its header lists them and the commented second snippet for the normal texture), feed Frame = Time * 30 (the project fps; the snippet wraps the frame itself, so the 48-frame loop repeats) and connect the result to World Position Offset; multiply the vertex colour tint with your banner texture (UV0)."
+  },
+  "settings": {
+    "name": "FlagWave",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 47,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {}
+  },
+  "display_node": "cloth_color",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "cloth",
+      "type": "geo.grid",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Banner: size in metres; top-left corner (pole attachment) at the origin = pivot. rows/columns = cloth resolution.",
+      "params": {
+        "size": [
+          2.0,
+          1.25
+        ],
+        "rows": 16,
+        "columns": 28,
+        "orientation": "xy",
+        "center": [
+          1.0,
+          -0.625,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "wind_wave",
+      "type": "geo.wrangle",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "a = waves along the flag, b = wave depth (m), c = droop of the free edge. Phase uses whole cycles of the frame range so the VAT loops.",
+      "params": {
+        "run_over": "points",
+        "code": "// looping wind wave; every term repeats exactly once per frame range\nfloat ph = 2 * $PI * ($F - $FSTART) / $NFRAMES;\nfloat u = @uv.x;                       // 0 at the pole, 1 at the free edge\nfloat w = pow(u, 1.4);                 // pinned at the pole\nfloat y = @uv.y;\nfloat z = sin(u * ch(\"a\") * 6.2832 - ph * 2) * ch(\"b\");\nz += sin(u * 11.0 + y * 4.0 - ph * 3) * ch(\"b\") * 0.3;\n@P.z = z * w;\n@P.x -= abs(z) * w * 0.25;             // cloth gets shorter when it folds\n@P.y -= ch(\"c\") * w * w * (0.6 + 0.4 * sin(ph + y * 2));  // droop of the free corner",
+        "a": 1.6,
+        "b": 0.3,
+        "c": 0.15,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vb": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "cloth",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "cloth_normals",
+      "type": "geo.normal",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "mode": "point",
+        "cusp_angle": 60.0,
+        "reverse": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "wind_wave",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "cloth_color",
+      "type": "geo.color",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Base tint (multiply with your banner texture in UE).",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_x",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.45,
+                0.05,
+                0.04,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.75,
+                0.12,
+                0.08,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "write_alpha": false,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "cloth_normals",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "export_vat",
+      "type": "out.vat",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Soft VAT: per-vertex position + normal textures over the frame range, looping.",
+      "params": {
+        "name": "FlagWave",
+        "mode": "soft",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "position_format": "exr16",
+        "normals": true,
+        "max_width": 4096,
+        "loop": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "cloth_color",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

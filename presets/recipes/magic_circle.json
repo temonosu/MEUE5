@@ -1,0 +1,621 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Magic Circle",
+    "category": "Texture",
+    "description": "Procedural 1024 px magic circle: rune glyph band, tick marks and circles laid out in unwrapped space (rune_band) and wrapped with img.polar, plus a hexagram from two XOR'd triangle shapes, an inner ring and a baked glow. Exported as a greyscale mask T_MagicCircle_Mask (linear, tint it in the material) and a coloured version T_MagicCircle on black. Change the glyph count/seed in rune_band (or $SEED), the triangle sides for other stars, and the magic_color ramp for other elements. In UE5 use it on a flat quad / Niagara mesh or sprite facing up with an additive unlit material (Emissive = mask * colour * intensity); rotate the UVs or the particle over time and fade with particle colour alpha."
+  },
+  "settings": {
+    "name": "MagicCircle",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 59,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "magic_color",
+  "nodes": [
+    {
+      "id": 2,
+      "name": "tick_marks",
+      "type": "img.pattern",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Radial tick marks (frequency x = ticks around the circle).",
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "pattern": "stripes",
+        "frequency": [
+          180.0,
+          1.0
+        ],
+        "thickness": 0.2,
+        "softness": 0.15,
+        "rotation": 0.0
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "rune_band",
+      "type": "img.wrangle",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Unwrapped ring layout (x = angle, y = radius): circle lines, procedural rune glyphs (b = glyph count, a = glyph seed, follows $SEED) and the tick band. Edit the y positions to move rings.",
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "code": "// Unwrapped ring layout: x = angle, y = radius (0 = centre, 1 = texture edge). Horizontal lines become circles after img.polar.\n// a = glyph seed, b = number of glyphs around the ring\nfloat y = @uv.y;\nfloat px = 1.0 / @resy;\nfloat lw = 1.5 * px;\nfloat v = 0;\n// circles\nv = max(v, 1 - smoothstep(lw, lw + px, abs(y - 0.93)));\nv = max(v, 1 - smoothstep(lw * 2.5, lw * 2.5 + px, abs(y - 0.895)));\nv = max(v, 1 - smoothstep(lw, lw + px, abs(y - 0.785)));\nv = max(v, 1 - smoothstep(lw * 2, lw * 2 + px, abs(y - 0.70)));\n// glyph band 0.80 .. 0.88: each glyph = random strokes on a 3x3 lattice\nfloat n = floor(ch(\"b\").x);\nfloat gid = floor(@uv.x * n);\nfloat gx = frac(@uv.x * n);\nfloat gy = (y - 0.80) / 0.08;\nfloat inband = step(0.0, gy) * step(gy, 1.0);\nfloat sd = ch(\"a\").x * 17.31 + gid * 3.17;\nfloat w = 0.07;\nfloat g = 0;\ng = max(g, step(abs(gx - 0.5), w) * step(0.25, rand(sd + 0.1)));\ng = max(g, step(abs(gx - 0.2), w) * step(0.6, rand(sd + 0.2)) * step(gy, 0.6));\ng = max(g, step(abs(gx - 0.8), w) * step(0.6, rand(sd + 0.3)) * step(0.4, gy));\nfloat hx = step(0.15, gx) * step(gx, 0.85);\ng = max(g, step(abs(gy - 0.12), w * 1.2) * hx * step(0.4, rand(sd + 0.4)));\ng = max(g, step(abs(gy - 0.5), w * 1.2) * hx * step(0.55, rand(sd + 0.5)));\ng = max(g, step(abs(gy - 0.88), w * 1.2) * hx * step(0.4, rand(sd + 0.6)));\ng = max(g, step(abs(gy - gx), w * 1.4) * step(0.75, rand(sd + 0.7)) * hx);\ng = max(g, step(abs(gy - (1 - gx)), w * 1.4) * step(0.8, rand(sd + 0.8)) * hx);\nv = max(v, g * inband);\n// radial tick marks 0.715 .. 0.77 (every 5th tick longer)\nfloat tick = tex(0, @uv.x, @uv.y).x;\nfloat major = step(frac(@uv.x * 36 + 0.5 / 5), 0.2);\nv = max(v, step(0.71, y) * step(y, lerp(0.745, 0.775, major)) * tick);\n@C = set(v, v, v, 1);",
+        "a": {
+          "expr": "$SEED"
+        },
+        "b": 48.0,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "tick_marks",
+            "output": "image"
+          }
+        ],
+        "image1": [
+          {
+            "node": "tick_marks",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "ring_polar",
+      "type": "img.polar",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Wraps the band into the outer ring.",
+      "params": {
+        "mode": "rect_to_polar",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "radius": 0.5
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "rune_band",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "tri_up",
+      "type": "img.shape",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "shape": "polygon",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "size": [
+          0.3,
+          0.3
+        ],
+        "softness": 0.002,
+        "thickness": 0.05,
+        "sides": 3,
+        "inner_ratio": 0.5,
+        "corner_radius": 0.1,
+        "rotation": 90.0,
+        "falloff_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "tri_down",
+      "type": "img.shape",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "shape": "polygon",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "size": [
+          0.3,
+          0.3
+        ],
+        "softness": 0.002,
+        "thickness": 0.05,
+        "sides": 3,
+        "inner_ratio": 0.5,
+        "corner_radius": 0.1,
+        "rotation": -90.0,
+        "falloff_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 7,
+      "name": "hexagram_xor",
+      "type": "img.blend",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Two triangles XOR -> img.edge draws every line of the hexagram. Change tri_up/tri_down sides (4 = octagram) or size.",
+      "params": {
+        "mode": "difference",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "tri_up",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "tri_down",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "hexagram_lines",
+      "type": "img.edge",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "strength": 1.0,
+        "wrap": "repeat"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "hexagram_xor",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "star_circle",
+      "type": "img.shape",
+      "pos": [
+        0.0,
+        300.0
+      ],
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "shape": "ring",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "size": [
+          0.303,
+          0.303
+        ],
+        "softness": 0.002,
+        "thickness": 0.005,
+        "sides": 5,
+        "inner_ratio": 0.5,
+        "corner_radius": 0.1,
+        "rotation": 0.0,
+        "falloff_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "core_ring",
+      "type": "img.shape",
+      "pos": [
+        0.0,
+        400.0
+      ],
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "shape": "ring",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "size": [
+          0.11,
+          0.11
+        ],
+        "softness": 0.003,
+        "thickness": 0.007,
+        "sides": 5,
+        "inner_ratio": 0.5,
+        "corner_radius": 0.1,
+        "rotation": 0.0,
+        "falloff_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "inner_shapes",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "mode": "max",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "hexagram_lines",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "star_circle",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "inner_core",
+      "type": "img.blend",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "mode": "max",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "inner_shapes",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "core_ring",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "circle_mask",
+      "type": "img.blend",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {
+        "mode": "max",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "ring_polar",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "inner_core",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "glow",
+      "type": "img.glow",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "comment": "Soft bloom; radius / intensity set how much it glows (baked into both textures).",
+      "params": {
+        "threshold": 0.3,
+        "radius": 14.0,
+        "intensity": 0.9,
+        "tint": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "circle_mask",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "magic_color",
+      "type": "img.ramp",
+      "pos": [
+        1540.0,
+        0.0
+      ],
+      "comment": "Colour version via gradient map: change the keys for fire (orange), holy (gold), poison (green) circles.",
+      "params": {
+        "source": "luminance",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.15,
+              "value": [
+                0.25,
+                0.05,
+                0.6,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.45,
+              "value": [
+                0.3,
+                0.55,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.8,
+              "value": [
+                0.75,
+                0.95,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        },
+        "preserve_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "glow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "name": "mask_out",
+      "type": "out.texture",
+      "pos": [
+        1540.0,
+        100.0
+      ],
+      "comment": "Greyscale mask for tinting in the material (recommended).",
+      "params": {
+        "name": "MagicCircle_Mask",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "clamp",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "glow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "name": "color_out",
+      "type": "out.texture",
+      "pos": [
+        1760.0,
+        0.0
+      ],
+      "comment": "Pre-coloured version on black for additive blending.",
+      "params": {
+        "name": "MagicCircle",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": true,
+        "compression": "default",
+        "address": "clamp",
+        "mipmaps": true,
+        "role": "color",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "magic_color",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

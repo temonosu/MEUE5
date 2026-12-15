@@ -1,0 +1,582 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Flow Map Water",
+    "category": "Texture",
+    "description": "Tileable 512 px water set for a UE flow-map material: T_WaterFlow (RG flow = current + curl-noise swirls, linear), T_WaterRipple_N (DirectX normal map of rounded wavelets) and T_WaterFoam (greyscale foam lines). Change main_current direction, flow_map opacity (swirl amount), swirl_flow strength, ripple_cells scale and foam_mask in_white; flow_preview shows the animated result. In UE5 decode Flow = (RG * 2 - 1) * FlowStrength, sample the normal and foam twice at UV - Flow * frac(Time * Speed) and UV - Flow * frac(Time * Speed + 0.5) and blend with abs(frac(Time * Speed) * 2 - 1) (the standard two-phase flow map); the same set works for lava by swapping the colours."
+  },
+  "settings": {
+    "name": "WaterFlow",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 59,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "flow_preview",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "flow_height",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Height field whose curl gives the swirls. scale = eddy count (keep it an integer so it tiles).",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 3.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 3,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "swirl_flow",
+      "type": "img.flowmap",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Divergence-free swirl flow (curl of flow_height). strength = swirl speed; keep the RG inside 0..1 (inspect min/max).",
+      "params": {
+        "mode": "curl_from_height",
+        "width": 512,
+        "height": 512,
+        "strength": 0.2,
+        "direction": [
+          1.0,
+          0.0
+        ],
+        "center": [
+          0.5,
+          0.5
+        ],
+        "scale": 3.0,
+        "seed": 0,
+        "blur": 3.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flow_height",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "main_current",
+      "type": "img.flowmap",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Overall current direction (U+ = right, V+ = down).",
+      "params": {
+        "mode": "direction",
+        "width": 512,
+        "height": 512,
+        "strength": 1.0,
+        "direction": [
+          1.0,
+          0.0
+        ],
+        "center": [
+          0.5,
+          0.5
+        ],
+        "scale": 3.0,
+        "seed": 0,
+        "blur": 0.0
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "flow_map",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Final flow map = current + swirls; opacity = how much the swirls bend the main current.",
+      "params": {
+        "mode": "normal",
+        "opacity": 0.6,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "main_current",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "swirl_flow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "ripple_height",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 5.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 7"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "water_normal",
+      "type": "img.normalmap",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "DirectX tangent normal map (switch format to opengl if needed); strength = ripple steepness.",
+      "params": {
+        "strength": 12.0,
+        "format": "directx",
+        "wrap": "repeat",
+        "height_in_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ripple_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "foam_cells",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        300.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "worley_f2f1",
+        "fractal": "fbm",
+        "scale": 5.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 2,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 3"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "foam_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "params": {
+        "strength": 0.03,
+        "scale": 4.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 4"
+        },
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "foam_cells",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "foam_mask",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "comment": "Foam lines along Worley cell borders; in_white = foam line width.",
+      "params": {
+        "in_black": 0.0,
+        "in_white": 0.08,
+        "gamma": 0.7,
+        "out_black": 1.0,
+        "out_white": 0.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "foam_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "ripple_cells",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        400.0
+      ],
+      "comment": "Rounded wavelets for the normal map; scale = wavelet count.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "worley_f1",
+        "fractal": "fbm",
+        "scale": 7.0,
+        "stretch": [
+          1.0,
+          1.0
+        ],
+        "octaves": 2,
+        "lacunarity": 2.0,
+        "gain": 0.35,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 11"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "ripple_mix",
+      "type": "img.blend",
+      "pos": [
+        220.0,
+        200.0
+      ],
+      "params": {
+        "mode": "normal",
+        "opacity": 0.35,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "ripple_cells",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "ripple_height",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "ripple_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        440.0,
+        200.0
+      ],
+      "params": {
+        "strength": 0.04,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 12"
+        },
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ripple_mix",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "flow_preview",
+      "type": "img.wrangle",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Preview only: two-phase flow-map distortion of foam + normals, the same maths as the UE material. b = distortion strength (= FlowStrength in the material), a = cycles per second (set to loop over the range).",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "code": "// two-phase flow-map preview, the same maths as the UE material. a = cycles per second (loops over the frame range), b = distortion strength\nvector4 f = tex(0, @uv.x, @uv.y);\nvector2 v = set((f.x - 0.5) * 2, (f.y - 0.5) * 2);\nfloat t = @Time * ch(\"a\").x;\nfloat p0 = frac(t);\nfloat p1 = frac(t + 0.5);\nfloat w = abs((p0 - 0.5) * 2);\nvector2 uv0 = @uv - v * p0 * ch(\"b\").x;\nvector2 uv1 = @uv - v * p1 * ch(\"b\").x;\nfloat foam = lerp(tex(1, uv0.x, uv0.y).x, tex(1, uv1.x, uv1.y).x, w);\nfloat nx = lerp(tex(2, uv0.x, uv0.y).x, tex(2, uv1.x, uv1.y).x, w);\nfloat shade = 0.75 + (nx - 0.5) * 1.5;\nvector col = lerp(set(0.02, 0.12, 0.2) * shade, set(0.85, 0.95, 1.0), foam * 0.8);\n@C = set(col.x, col.y, col.z, 1);",
+        "a": {
+          "expr": "$FPS / $NFRAMES"
+        },
+        "b": 0.15,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flow_map",
+            "output": "image"
+          }
+        ],
+        "image1": [
+          {
+            "node": "foam_mask",
+            "output": "image"
+          }
+        ],
+        "image2": [
+          {
+            "node": "water_normal",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "flow_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "params": {
+        "name": "WaterFlow",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "default",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "flow",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "flow_map",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "normal_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "params": {
+        "name": "WaterRipple_N",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "normalmap",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "normal",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "water_normal",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "name": "foam_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        200.0
+      ],
+      "params": {
+        "name": "WaterFoam",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "foam_mask",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

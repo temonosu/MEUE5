@@ -1,0 +1,620 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Smoke Puff (Six-Way Lighting)",
+    "category": "Flipbook",
+    "description": "A one-shot billowing smoke puff from a 3D smoke sim (puff_sim fed by an eroded, growing sphere source), rendered with a shared orthographic camera into a lit beauty flipbook (T_SmokePuff_SubUV8x8 + T_SmokePuff_MV motion vectors) and the two six-way lightmap atlases T_SmokePuff_SixWay_01 (RGB = right/top/back light, A = opacity) and T_SmokePuff_SixWay_02 (RGB = left/bottom/front, A = emission), both linear. Tweak puff_shape radius for size, puff_noise for lumpiness, puff_sim buoyancy/turbulence for motion and $SEED for a new variation. In UE5 play it as an 8x8 SubUV sprite in Niagara; a six-way material blends the six channels by the light direction in sprite space (dot the light vector with +X/+Y/+Z and -X/-Y/-Z and weight the channels), using _01.A as opacity."
+  },
+  "settings": {
+    "name": "SmokePuff",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "puff_beauty",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "puff_sim",
+      "type": "sim.smoke3d",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "buoyancy = how far it rises, turbulence/vorticity = billow detail, dissipation ramps 0.4 -> 6 after 40% of the range so the last frames fade to nothing.",
+      "params": {
+        "resolution": 64,
+        "size": [
+          2.4,
+          2.4,
+          2.4
+        ],
+        "center": [
+          0.0,
+          1.2,
+          0.0
+        ],
+        "start_frame": {
+          "expr": "$FSTART - 1"
+        },
+        "substeps": 1,
+        "time_scale": 1.0,
+        "source_center": [
+          0.0,
+          0.6,
+          0.0
+        ],
+        "source_radius": 0.35,
+        "source_density": 1.0,
+        "source_temperature": 0.8,
+        "source_velocity": [
+          0.0,
+          0.6,
+          0.0
+        ],
+        "source_noise": 0.6,
+        "buoyancy": 0.6,
+        "gravity": 0.0,
+        "wind": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vorticity": 6.0,
+        "turbulence": 4.0,
+        "turbulence_scale": 8.0,
+        "dissipation": {
+          "expr": "fit($TN, 0.4, 1, 0.4, 6)"
+        },
+        "cooling": 1.5,
+        "velocity_damping": 1.0,
+        "pressure_iterations": 30,
+        "boundary": "open",
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "puff_noise",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "puff_beauty",
+      "type": "img.rendervolume",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Lit preview / beauty flipbook. All three renders share the same orthographic camera (ortho_height 2.6 frames the 2.4 m domain with padding) - keep them in sync.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.2,
+          0.0
+        ],
+        "fov": 35.0,
+        "projection": "orthographic",
+        "ortho_height": 2.6,
+        "margin": 1.15,
+        "output": "beauty",
+        "density_scale": 30.0,
+        "shadow_density": 1.5,
+        "steps": 96,
+        "shadow_steps": 24,
+        "light_dir": [
+          -0.6,
+          -0.6,
+          -0.5
+        ],
+        "light_color": [
+          1.3,
+          1.25,
+          1.2,
+          1.0
+        ],
+        "ambient": [
+          0.12,
+          0.13,
+          0.16,
+          1.0
+        ],
+        "albedo": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.35,
+              "value": [
+                0.8,
+                0.08,
+                0.01,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.65,
+              "value": [
+                1.0,
+                0.45,
+                0.05,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.95,
+                0.85,
+                1.0
+              ]
+            }
+          ]
+        },
+        "emission_scale": 1.0,
+        "background": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puff_sim",
+            "output": "density"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "puff_shape",
+      "type": "vol.shape",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Burst source: radius grows 0.35 -> 0.72 m over the first 12 frames and density switches off at frame 14. Change the radius range for a bigger/smaller puff.",
+      "params": {
+        "resolution": 48,
+        "size": [
+          2.4,
+          2.4,
+          2.4
+        ],
+        "center": [
+          0.0,
+          0.9,
+          0.0
+        ],
+        "shape": "sphere",
+        "radius": {
+          "expr": "fit($F, $FSTART, $FSTART + 12, 0.35, 0.72)"
+        },
+        "softness": 0.25,
+        "density": {
+          "expr": "fit($F, $FSTART + 6, $FSTART + 14, 1.2, 0)"
+        },
+        "tube_radius": 0.2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "puff_noise",
+      "type": "vol.noise",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Erodes the source into cauliflower lumps. frequency = lump size, contrast = how broken the edge is. $SEED changes the take.",
+      "params": {
+        "resolution": 32,
+        "size": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "frequency": 3.0,
+        "octaves": 4,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "contrast": 2.0,
+        "bias": 0.0,
+        "mode": "erode",
+        "tileable": false
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "puff_shape",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "sixway_pos",
+      "type": "img.rendervolume",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "Six-way lightmap A: R/G/B = lit from right/top/back, A = opacity.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.2,
+          0.0
+        ],
+        "fov": 35.0,
+        "projection": "orthographic",
+        "ortho_height": 2.6,
+        "margin": 1.15,
+        "output": "sixway_positive",
+        "density_scale": 30.0,
+        "shadow_density": 1.5,
+        "steps": 96,
+        "shadow_steps": 24,
+        "light_dir": [
+          -0.4,
+          -0.8,
+          -0.45
+        ],
+        "light_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "ambient": [
+          0.15,
+          0.17,
+          0.2,
+          1.0
+        ],
+        "albedo": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.35,
+              "value": [
+                0.8,
+                0.08,
+                0.01,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.65,
+              "value": [
+                1.0,
+                0.45,
+                0.05,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.95,
+                0.85,
+                1.0
+              ]
+            }
+          ]
+        },
+        "emission_scale": 1.0,
+        "background": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puff_sim",
+            "output": "density"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "sixway_neg",
+      "type": "img.rendervolume",
+      "pos": [
+        660.0,
+        200.0
+      ],
+      "comment": "Six-way lightmap B: R/G/B = lit from left/bottom/front, A = emission (empty for plain smoke).",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.2,
+          0.0
+        ],
+        "fov": 35.0,
+        "projection": "orthographic",
+        "ortho_height": 2.6,
+        "margin": 1.15,
+        "output": "sixway_negative",
+        "density_scale": 30.0,
+        "shadow_density": 1.5,
+        "steps": 96,
+        "shadow_steps": 24,
+        "light_dir": [
+          -0.4,
+          -0.8,
+          -0.45
+        ],
+        "light_color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "ambient": [
+          0.15,
+          0.17,
+          0.2,
+          1.0
+        ],
+        "albedo": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.35,
+              "value": [
+                0.8,
+                0.08,
+                0.01,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.65,
+              "value": [
+                1.0,
+                0.45,
+                0.05,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.95,
+                0.85,
+                1.0
+              ]
+            }
+          ]
+        },
+        "emission_scale": 1.0,
+        "background": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puff_sim",
+            "output": "density"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "beauty_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "name": "SmokePuff",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": true,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "puff_beauty",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "sixway_pos_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "comment": "Linear (sRGB off) six-way atlas _01; pair with _02 in a six-way smoke material.",
+      "params": {
+        "name": "SmokePuff_SixWay_01",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": false,
+        "compression": "bc7",
+        "motion_vectors": false,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "sixway_pos",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "sixway_neg_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        200.0
+      ],
+      "params": {
+        "name": "SmokePuff_SixWay_02",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": false,
+        "compression": "bc7",
+        "motion_vectors": false,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "sixway_neg",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

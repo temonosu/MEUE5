@@ -1,0 +1,18 @@
+[
+  {"command": "new_project", "args": {"name": "CliSmoke", "frame_start": 0, "frame_end": 7}},
+  {"command": "edit_graph", "args": {"operations": [
+    {"op": "create", "type": "img.noise", "name": "noise", "params": {"width": 64, "height": 64, "offset": [0, 0, "=$T"]}},
+    {"op": "create", "type": "img.ramp", "name": "tint", "inputs": {"image": "noise"}, "display": true},
+    {"op": "create", "type": "geo.torus", "name": "ring"},
+    {"op": "create", "type": "geo.twist", "name": "twisted", "inputs": {"0": "ring"}}
+  ], "inspect": "twisted"}},
+  {"command": "render_preview", "args": {"size": 64}},
+  {"command": "render_preview", "args": {"node": "twisted", "size": 64, "shading": "normals"}},
+  {"command": "render_preview", "args": {"node": "tint", "size": 32, "frames": {"start": 0, "end": 7, "step": 1}, "columns": 4}},
+  {"command": "get_geometry_data", "args": {"node": "ring", "limit": 3}},
+  {"command": "sample_image", "args": {"node": "tint", "uvs": [[0.5, 0.5]]}},
+  {"command": "evaluate_expression", "args": {"expression": "$FEND - $FSTART + 1"}},
+  {"command": "undo"},
+  {"command": "redo"},
+  {"command": "get_graph"}
+]

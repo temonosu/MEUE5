@@ -1,0 +1,498 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Energy Scroll Textures",
+    "category": "Texture",
+    "description": "A tileable 512 px channel-packed set for UV-scrolling beams, trails and auras, T_EnergyScroll_Masks (linear, Masks): R = soft streaks along U, G = thin electric veins, B = wispy billow smoke, A = a soft cross-section mask along V. Tweak each noise's stretch/scale/seed (or $SEED), the streak_blur length, veins line width and the beam_profile keys; beam_preview shows them panning. In UE5 map it on a beam/trail mesh or ribbon whose U runs along the effect, pan R, G and B at different speeds with Panner nodes (integer speeds keep loops seamless), multiply by A (or by the ribbon's V gradient) and drive Emissive with a colour parameter in an additive material."
+  },
+  "settings": {
+    "name": "EnergyScroll",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 59,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "beam_preview",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "streak_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "R source: soft streaks along U. stretch y = streak thinness; streak_blur distance = streak length.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "fbm",
+        "scale": 3.0,
+        "stretch": [
+          1.0,
+          5.0
+        ],
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "streak_blur",
+      "type": "img.directionalblur",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "angle": 0.0,
+        "distance": 40.0,
+        "samples": 48,
+        "wrap": "repeat"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "streaks",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.4,
+        "in_white": 0.72,
+        "gamma": 1.2,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_blur",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "vein_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "G source: electric veins (Worley cell borders stretched along U). veins in_white = line width.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "worley_f2f1",
+        "fractal": "fbm",
+        "scale": 2.0,
+        "stretch": [
+          1.0,
+          8.0
+        ],
+        "octaves": 1,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 1"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "vein_warp",
+      "type": "img.noisewarp",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "params": {
+        "strength": 0.03,
+        "scale": 3.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 2"
+        },
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "vein_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "veins",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "params": {
+        "in_black": 0.0,
+        "in_white": 0.1,
+        "gamma": 1.3,
+        "out_black": 1.0,
+        "out_white": 0.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "vein_warp",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "wisp_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "B source: wispy billow smoke for auras / trails, warped by wisps.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "basis": "perlin",
+        "fractal": "billow",
+        "scale": 3.0,
+        "stretch": [
+          1.0,
+          3.0
+        ],
+        "octaves": 5,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 3"
+        },
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "wisps",
+      "type": "img.noisewarp",
+      "pos": [
+        220.0,
+        200.0
+      ],
+      "params": {
+        "strength": 0.06,
+        "scale": 2.0,
+        "octaves": 3,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": {
+          "expr": "$SEED + 4"
+        },
+        "tileable": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "wisp_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "beam_profile",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        300.0
+      ],
+      "comment": "A: cross-section mask along V (0 at both edges, 1 in the middle). Change the keys for a harder core or a one-sided trail fade.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.15,
+              "value": 0.05
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 0.05
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "scroll_pack",
+      "type": "img.channelpack",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "R streaks, G veins, B wisps (all tile in U and V), A beam cross-section.",
+      "params": {
+        "r_source": "luminance",
+        "g_source": "luminance",
+        "b_source": "luminance",
+        "a_source": "luminance",
+        "r_default": 0.0,
+        "g_default": 0.0,
+        "b_default": 0.0,
+        "a_default": 1.0,
+        "width": 512,
+        "height": 512
+      },
+      "inputs": {
+        "r": [
+          {
+            "node": "streaks",
+            "output": "image"
+          }
+        ],
+        "g": [
+          {
+            "node": "veins",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "wisp_levels",
+            "output": "image"
+          }
+        ],
+        "a": [
+          {
+            "node": "beam_profile",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "wisp_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        200.0
+      ],
+      "params": {
+        "in_black": 0.2,
+        "in_white": 0.8,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "wisps",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "beam_preview",
+      "type": "img.wrangle",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Preview only: R/G/B pan along U at 1x/2x/-1x per loop (seamless over the frame range), multiplied by A and tinted - what the UE beam material does.",
+      "params": {
+        "width": 512,
+        "height": 256,
+        "code": "// preview of a UV-scroll beam material: R, G, B pan along U at 1x, 2x and -1x per loop (integer speeds keep the loop seamless), A shapes the cross-section.\nfloat t = ch(\"a\").x;\nfloat u = @uv.x * 2;\nfloat v = @uv.y;\nfloat r = tex(0, u - t, v).x;\nfloat g = tex(0, u * 0.5 - t * 2, v).y;\nfloat b = tex(0, u + t, v).z;\nfloat a = tex(0, u, v).w;\nfloat core = pow(a, 4);\nfloat e = saturate(a * (r * 0.35 + b * 0.3) * a + g * a * 1.2 + core * 0.35);\nvector col = lerp(set(0.05, 0.2, 1.0), set(0.85, 0.95, 1.0), e * e) * e * 1.3;\n@C = set(col.x, col.y, col.z, 1);",
+        "a": {
+          "expr": "($F - $FSTART) / max($NFRAMES, 1)"
+        },
+        "b": 0.0,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scroll_pack",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "scroll_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "comment": "T_EnergyScroll_Masks: linear, Masks compression, wrap.",
+      "params": {
+        "name": "EnergyScroll_Masks",
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": false,
+        "compression": "masks",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "mask",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scroll_pack",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

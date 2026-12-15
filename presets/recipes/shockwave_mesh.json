@@ -1,0 +1,618 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Shockwave Ring & Dome",
+    "category": "Mesh",
+    "description": "A ground shockwave ring with a raised wave crest (geo.disk + wrangle) and a flattened hemisphere dome, both with radial UVs (U around, V inner/pole to outer/ground) and vertex colour + Alpha fades, plus a greyscale erosion (threshold) texture with outward streaks. Change the RADIUS global for the size, rim_lift a/ramp for the crest profile, dome_squash for the dome height and radial_noise/erosion_levels for the breakup. In UE5 spawn both meshes with Niagara Mesh Renderers, scale them up over the particle life and drive an additive material whose opacity is VertexColor.a x smoothstep(Erode, Erode + 0.1, T_Shockwave_Erosion) with Erode animated 0 -> 1 via Dynamic Parameter."
+  },
+  "settings": {
+    "name": "Shockwave",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 31,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "RADIUS": 3.0
+    }
+  },
+  "display_node": "preview_both",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "ground_ring",
+      "type": "geo.disk",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Flat ring; RADIUS global = outer radius in metres. U = around, V = inner(0) -> outer(1).",
+      "params": {
+        "inner_radius": {
+          "expr": "$RADIUS*0.35"
+        },
+        "outer_radius": {
+          "expr": "$RADIUS"
+        },
+        "segments": 64,
+        "rings": 6,
+        "arc": [
+          0.0,
+          360.0
+        ],
+        "uv_mode": "radial",
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "rim_lift",
+      "type": "geo.wrangle",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "a = crest height (fraction of RADIUS); ramp = cross-section of the wave.",
+      "params": {
+        "run_over": "points",
+        "code": "// raise the leading edge into a low wave crest\nfloat t = @uv.y;\n@P.y = ch(\"a\") * $RADIUS * chramp(\"ramp\", t);",
+        "a": 0.08,
+        "b": 0.0,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vb": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.7,
+              "value": 0.45
+            },
+            {
+              "pos": 0.9,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.8
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ground_ring",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "ring_normals",
+      "type": "geo.normal",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "mode": "point",
+        "cusp_angle": 60.0,
+        "reverse": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "rim_lift",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "ring_fade",
+      "type": "geo.color",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Ring tint and radial alpha: transparent inside, bright crest, soft outer edge.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.9,
+                0.25,
+                0.04,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.85,
+              "value": [
+                1.0,
+                0.6,
+                0.2,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.9,
+                0.7,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.6,
+              "value": 0.35
+            },
+            {
+              "pos": 0.88,
+              "value": 1.0
+            },
+            {
+              "pos": 1.0,
+              "value": 0.0
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_normals",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "export_ring",
+      "type": "out.mesh",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "SM_Shockwave_Ring: radial UV (U around, V inner->outer). Scale it up over the effect lifetime; pan V outward.",
+      "params": {
+        "name": "Shockwave_Ring",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "dome",
+      "type": "geo.sphere",
+      "pos": [
+        0.0,
+        100.0
+      ],
+      "comment": "Upper hemisphere (v_range 0-0.5; uv v is already 0 at the pole .. 1 at the ground). Radius relative to RADIUS.",
+      "params": {
+        "radius": {
+          "expr": "$RADIUS*0.55"
+        },
+        "rows": 10,
+        "columns": 48,
+        "u_range": [
+          0.0,
+          1.0
+        ],
+        "v_range": [
+          0.0,
+          0.5
+        ],
+        "center": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "dome_squash",
+      "type": "geo.transform",
+      "pos": [
+        220.0,
+        100.0
+      ],
+      "comment": "Flatten the dome.",
+      "params": {
+        "translate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotate": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          0.6,
+          1.0
+        ],
+        "uniform_scale": 1.0,
+        "pivot": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "invert": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "dome",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "dome_fade",
+      "type": "geo.color",
+      "pos": [
+        440.0,
+        100.0
+      ],
+      "comment": "Dome alpha: invisible at the top, strongest just above the ground.",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "uv_y",
+        "attribute": "",
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.8,
+                0.3,
+                0.08,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                0.65,
+                0.3,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.6,
+              "value": 0.15
+            },
+            {
+              "pos": 0.95,
+              "value": 0.7
+            },
+            {
+              "pos": 1.0,
+              "value": 0.3
+            }
+          ]
+        },
+        "write_alpha": true,
+        "class": "point",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "dome_squash",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "export_dome",
+      "type": "out.mesh",
+      "pos": [
+        660.0,
+        100.0
+      ],
+      "comment": "SM_Shockwave_Dome: U around, V pole(0) -> ground(1). Alpha strongest near the ground.",
+      "params": {
+        "name": "Shockwave_Dome",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "dome_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "preview_both",
+      "type": "geo.merge",
+      "pos": [
+        880.0,
+        100.0
+      ],
+      "comment": "Preview only: both meshes together.",
+      "params": {},
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_fade",
+            "output": "geometry"
+          },
+          {
+            "node": "dome_fade",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "radial_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        200.0
+      ],
+      "comment": "Erosion breakup; stretch.y < 1 makes streaks that run outward (along V).",
+      "params": {
+        "width": 512,
+        "height": 256,
+        "basis": "perlin",
+        "fractal": "ridged",
+        "scale": 14.0,
+        "stretch": [
+          1.0,
+          0.12
+        ],
+        "octaves": 4,
+        "lacunarity": 2.0,
+        "gain": 0.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "seed": 11,
+        "tileable": true,
+        "loop_period": 0,
+        "jitter": 1.0,
+        "invert": false
+      },
+      "inputs": {}
+    },
+    {
+      "id": 13,
+      "name": "radial_gradient",
+      "type": "img.gradient",
+      "pos": [
+        0.0,
+        300.0
+      ],
+      "params": {
+        "width": 512,
+        "height": 256,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "clamp",
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 14,
+      "name": "erosion_mix",
+      "type": "img.blend",
+      "pos": [
+        220.0,
+        200.0
+      ],
+      "params": {
+        "mode": "add",
+        "opacity": 1.0,
+        "channels": "rgb",
+        "clamp": false
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "radial_gradient",
+            "output": "image"
+          }
+        ],
+        "b": [
+          {
+            "node": "radial_noise",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "erosion_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        200.0
+      ],
+      "comment": "in_black/in_white = balance between the radial gradient and the noise breakup.",
+      "params": {
+        "in_black": 0.55,
+        "in_white": 1.5,
+        "gamma": 1.0,
+        "out_black": 0.0,
+        "out_white": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_mix",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "name": "export_erosion",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        200.0
+      ],
+      "comment": "T_Shockwave_Erosion: threshold map (dark = erodes first). Opacity = smoothstep(Erode, Erode+0.1, tex).",
+      "params": {
+        "name": "Shockwave_Erosion",
+        "format": "png8",
+        "channels": "grey",
+        "srgb": false,
+        "compression": "grayscale",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "threshold",
+        "sub_uv": [
+          0.0,
+          0.0
+        ],
+        "sequence": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "erosion_levels",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}
