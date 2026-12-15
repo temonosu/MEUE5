@@ -1,0 +1,298 @@
+{
+ "vfxtool": "project",
+ "version": 2,
+ "recipe": {
+  "title": "Magic Ring (Assets)",
+  "category": "Texture",
+  "description": "A glowing magic ring texture T_MagicRing built from reusable assets: asset.radial_ring_mask (used twice, as the soft body and as the thin bright core) and asset.wispy_noise wrapped around the centre with img.polar, multiplied, coloured by a ramp and given a glow. The asset nodes behave like any other node: set their promoted parameters (radius, thickness, distortion, scale, warp, speed) with set_params; look inside with get_graph {parent: \"ring\"}; unlock_asset makes one instance editable. $SEED changes the pattern. In UE5 put it on a ground decal or a camera-facing sprite with an additive or translucent material and rotate / scale it over the particle life."
+ },
+ "settings": {
+  "name": "MagicRing",
+  "fps": 30.0,
+  "frame_start": 0,
+  "frame_end": 31,
+  "export_dir": "export",
+  "ue_content_path": "/Game/VFX/Generated",
+  "globals": {
+   "SEED": 0.0
+  }
+ },
+ "display_node": "glow",
+ "nodes": [
+  {
+   "id": 1,
+   "name": "ring",
+   "type": "asset.radial_ring_mask",
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "comment": "Built-in asset: the ring shape. Its parameters are the promoted ones (describe_node_type asset.radial_ring_mask).",
+   "params": {
+    "size": 512,
+    "radius": 0.3,
+    "thickness": 0.07,
+    "softness": 0.05,
+    "distortion": 0.012,
+    "distortion_scale": 5.0,
+    "seed": {
+     "expr": "$SEED"
+    }
+   },
+   "inputs": {}
+  },
+  {
+   "id": 5,
+   "name": "wisps",
+   "type": "asset.wispy_noise",
+   "pos": [
+    0.0,
+    100.0
+   ],
+   "comment": "Built-in asset: animated wispy noise, still in rectangular space.",
+   "params": {
+    "size": 512,
+    "scale": 4.0,
+    "warp": 0.15,
+    "detail": 5,
+    "contrast": 2.2,
+    "seed": {
+     "expr": "$SEED"
+    },
+    "speed": 0.35
+   },
+   "inputs": {}
+  },
+  {
+   "id": 11,
+   "name": "wrap_wisps",
+   "type": "img.polar",
+   "pos": [
+    220.0,
+    0.0
+   ],
+   "comment": "Wraps the wisps around the centre so they run along the ring.",
+   "params": {
+    "mode": "rect_to_polar",
+    "center": [
+     0.5,
+     0.5
+    ],
+    "radius": 0.5
+   },
+   "inputs": {
+    "image": [
+     {
+      "node": "wisps",
+      "output": "image"
+     }
+    ]
+   }
+  },
+  {
+   "id": 12,
+   "name": "energy",
+   "type": "img.math",
+   "pos": [
+    440.0,
+    0.0
+   ],
+   "comment": "Ring x wisps: the ring breaks up into flowing filaments.",
+   "params": {
+    "operation": "multiply",
+    "value": 1.0,
+    "value2": 1.0,
+    "channels": "rgb"
+   },
+   "inputs": {
+    "a": [
+     {
+      "node": "ring",
+      "output": "mask"
+     }
+    ],
+    "b": [
+     {
+      "node": "wrap_wisps",
+      "output": "image"
+     }
+    ]
+   }
+  },
+  {
+   "id": 13,
+   "name": "core",
+   "type": "img.blend",
+   "pos": [
+    660.0,
+    0.0
+   ],
+   "params": {
+    "mode": "add",
+    "opacity": 0.6,
+    "channels": "rgb",
+    "clamp": false
+   },
+   "inputs": {
+    "a": [
+     {
+      "node": "energy",
+      "output": "image"
+     }
+    ],
+    "b": [
+     {
+      "node": "thin_ring",
+      "output": "mask"
+     }
+    ]
+   }
+  },
+  {
+   "id": 14,
+   "name": "thin_ring",
+   "type": "asset.radial_ring_mask",
+   "pos": [
+    0.0,
+    200.0
+   ],
+   "comment": "A second instance of the same asset with other values: the bright core line.",
+   "params": {
+    "size": 512,
+    "radius": 0.3,
+    "thickness": 0.012,
+    "softness": 0.01,
+    "distortion": 0.012,
+    "distortion_scale": 5.0,
+    "seed": {
+     "expr": "$SEED"
+    }
+   },
+   "inputs": {}
+  },
+  {
+   "id": 18,
+   "name": "colour",
+   "type": "img.ramp",
+   "pos": [
+    880.0,
+    0.0
+   ],
+   "comment": "Colour and alpha from the brightness: edit the ramp for another element (fire, poison, holy).",
+   "params": {
+    "source": "luminance",
+    "color_ramp": {
+     "interp": "smooth",
+     "keys": [
+      {
+       "pos": 0.0,
+       "value": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      {
+       "pos": 0.25,
+       "value": [
+        0.25,
+        0.05,
+        0.6,
+        0.5
+       ]
+      },
+      {
+       "pos": 0.6,
+       "value": [
+        0.2,
+        0.7,
+        1.0,
+        1.0
+       ]
+      },
+      {
+       "pos": 1.0,
+       "value": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+       ]
+      }
+     ]
+    },
+    "preserve_alpha": false
+   },
+   "inputs": {
+    "image": [
+     {
+      "node": "core",
+      "output": "image"
+     }
+    ]
+   }
+  },
+  {
+   "id": 19,
+   "name": "glow",
+   "type": "img.glow",
+   "pos": [
+    1100.0,
+    0.0
+   ],
+   "params": {
+    "threshold": 0.5,
+    "radius": 10.0,
+    "intensity": 0.8,
+    "tint": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ]
+   },
+   "inputs": {
+    "image": [
+     {
+      "node": "colour",
+      "output": "image"
+     }
+    ]
+   }
+  },
+  {
+   "id": 20,
+   "name": "magic_ring",
+   "type": "out.texture",
+   "pos": [
+    1320.0,
+    0.0
+   ],
+   "comment": "T_MagicRing: set sequence = true for an animated sequence, or wrap the network in out.flipbook.",
+   "params": {
+    "name": "MagicRing",
+    "format": "png8",
+    "channels": "rgba",
+    "srgb": true,
+    "compression": "default",
+    "address": "clamp",
+    "mipmaps": true,
+    "role": "color",
+    "sub_uv": [
+     0.0,
+     0.0
+    ],
+    "sequence": false
+   },
+   "inputs": {
+    "image": [
+     {
+      "node": "glow",
+      "output": "image"
+     }
+    ]
+   }
+  }
+ ]
+}

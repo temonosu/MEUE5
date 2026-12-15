@@ -418,7 +418,7 @@ TEST_CASE("REQ-SESSION-009: the built-in guides only mention things that exist")
     all += Session::serverInstructions();
     for (const CommandDef& c : Session::commands()) all += c.description + "\n";
     // Node types written as `prefix.name`.
-    const std::regex typeRe("\\b(geo|img|vol|sim|out)\\.([a-z0-9_]+)\\b");
+    const std::regex typeRe("\\b(geo|img|vol|sim|out|flow|fx)\\.([a-z0-9_]+)\\b");
     std::set<std::string> mentioned;
     for (auto it = std::sregex_iterator(all.begin(), all.end(), typeRe); it != std::sregex_iterator(); ++it) mentioned.insert(it->str());
     CHECK(mentioned.size() >= 40);
@@ -427,12 +427,33 @@ TEST_CASE("REQ-SESSION-009: the built-in guides only mention things that exist")
         // "out.*" style wildcards and file names such as "geo.xyz" do not occur; everything must resolve.
         FAIL_CHECK("guide mentions unknown node type '" << type << "'");
     }
+    // Assets written as `asset.name` are built-in assets (or the guide's own example "asset.soften").
+    {
+        Session s;
+        const std::regex assetRe("\\basset\\.([a-z0-9_]+)\\b");
+        std::set<std::string> assets;
+        for (auto it = std::sregex_iterator(all.begin(), all.end(), assetRe); it != std::sregex_iterator(); ++it) assets.insert(it->str());
+        CHECK(assets.size() >= 4);
+        for (const std::string& type : assets) {
+            if (type == "asset.soften") continue;
+            CHECK_MESSAGE(AssetLibrary::instance().find(type.substr(6)) != nullptr, type);
+        }
+    }
     // Commands referenced in the guides exist.
     const std::regex cmdRe("`([a-z_]+)`");
     for (const char* name : {"list_recipes", "apply_recipe", "list_node_types", "describe_node_type", "edit_graph", "inspect_node", "render_preview", "set_params", "undo",
-                             "export_assets", "get_project", "set_project_settings", "get_guide"})
+                             "export_assets", "get_project", "set_project_settings", "get_guide", "get_graph", "create_node", "collapse_nodes", "expand_subnet",
+                             "promote_param", "edit_interface", "save_asset", "list_assets", "install_asset", "update_asset", "unlock_asset", "connect", "delete_nodes",
+                             "get_geometry_data", "sample_image"})
         CHECK_MESSAGE(Session::findCommand(name) != nullptr, name);
     CHECK(Session::guide("expressions").find("curlnoise") != std::string::npos); // function list is generated from the compiler
+    // Second-phase workflows have their sections (liquids, complete-effect preview, quality, GPU renderer).
+    const std::string wf = Session::guide("workflows");
+    for (const char* key : {"## Liquids", "sim.liquid", "geo.particlesurface", "sim.ripple", "vol.frommesh", "geo.isosurface", "## Previewing the complete effect",
+                            "fx.scene", "fx.timeshift", "img.renderscene", "out.effect", "M_FX_", "## Quality", "vol.upres", "img.bloom", "img.tonemap", "img.grade",
+                            "## GPU renderer", "set_renderer", "renderer_note", "follow_frame"})
+        CHECK_MESSAGE(wf.find(key) != std::string::npos, key);
+    CHECK(Session::findCommand("set_renderer") != nullptr);
     CHECK(Session::serverInstructions().size() < 1200);
 }
 
@@ -469,7 +490,9 @@ TEST_CASE("REQ-SESSION-010: data access commands") {
     json types = run(s, "list_node_types", {{"search", "noise"}});
     CHECK(types["count"].get<int>() >= 1);
     types = run(s, "list_node_types");
-    CHECK(types["count"].get<size_t>() == NodeRegistry::instance().all().size());
+    // Every registered type plus the assets of the library (asset.<name>, docs/spec/16 §4.2).
+    CHECK(types["count"].get<size_t>() == NodeRegistry::instance().all().size() + AssetLibrary::instance().all().size());
+    CHECK(run(s, "list_node_types", {{"category", "asset"}})["count"].get<size_t>() == AssetLibrary::instance().all().size());
     CHECK(types["count"].get<int>() >= 140);
     const json desc = run(s, "describe_node_type", {{"types", json::array({"geo.grid", "img.noise"})}});
     CHECK(desc["types"].size() == 2);

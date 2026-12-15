@@ -57,6 +57,17 @@ void Texture::upload(const Image& img, bool nearest) {
     h_ = img.height;
 }
 
+bool Texture::readBack(std::vector<uint8_t>& rgba) const {
+    if (!id_) return false;
+    while (glGetError() != GL_NO_ERROR) {}
+    rgba.assign((size_t)w_ * (size_t)h_ * 4, 0);
+    glBindTexture(GL_TEXTURE_2D, id_);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return glGetError() == GL_NO_ERROR;
+}
+
 Offscreen::~Offscreen() {
     if (fbo_) glDeleteFramebuffers(1, &fbo_);
     if (color_) glDeleteRenderbuffers(1, &color_);

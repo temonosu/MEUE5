@@ -21,6 +21,7 @@ ImVec4 dataTypeColorV(DataType t) {
         case DataType::Geometry: return ImVec4(0.36f, 0.78f, 0.45f, 1.0f); // green
         case DataType::Image: return ImVec4(0.38f, 0.62f, 1.00f, 1.0f);    // blue
         case DataType::Volume: return ImVec4(0.80f, 0.50f, 0.98f, 1.0f);   // purple
+        case DataType::Scene: return ImVec4(1.00f, 0.60f, 0.22f, 1.0f);    // orange (complete effects)
         default: return ImVec4(0.6f, 0.6f, 0.6f, 1.0f);
     }
 }

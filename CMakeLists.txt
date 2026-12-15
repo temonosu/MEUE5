@@ -54,9 +54,25 @@ vfx_node_module(vfx_nodes_img src/nodes/img)        # image generators, colour a
 vfx_node_module(vfx_nodes_imgfx src/nodes/imgfx)    # image filters and time-based image nodes
 vfx_node_module(vfx_nodes_sim src/nodes/sim)        # particle and fluid simulations
 vfx_node_module(vfx_nodes_vol src/nodes/vol)        # volumes and vector fields
-vfx_node_module(vfx_render src/render)              # software renderer + render nodes
+vfx_node_module(vfx_nodes_flow src/nodes/flow)      # subnet inputs / outputs, loops, asset plumbing
+vfx_node_module(vfx_nodes_io src/nodes/io)          # external mesh import (OBJ, glTF, FBX, PLY, STL)
+vfx_node_module(vfx_nodes_phys src/nodes/phys)      # rigid-body simulation
+vfx_node_module(vfx_nodes_liquid src/nodes/liquid)  # liquid simulation, particle surfacing
+vfx_node_module(vfx_nodes_fx src/nodes/fx)          # effect layers and scenes (complete-effect preview)
+vfx_node_module(vfx_render src/render)              # renderers (CPU reference, backend dispatch) + render nodes
+option(VFX_BUILD_GPU "Build the GPU renderer (OpenGL)" ON)
+if(VFX_BUILD_GPU)
+  vfx_node_module(vfx_gpu src/gpu)                  # GPU renderer; registers itself like a node module
+endif()
 vfx_node_module(vfx_export src/export)              # file writers + export nodes
 vfx_module(vfx_session STATIC src/session vfx_core vfx_render)
+# Per-module build settings (third-party dependencies, platform libraries) live next to the build
+# script so that a module can change them without touching this file.
+foreach(part NodesFlow NodesIo NodesPhys NodesLiquid NodesFx Gpu)
+  if(EXISTS ${CMAKE_SOURCE_DIR}/cmake/${part}.cmake)
+    include(cmake/${part}.cmake)
+  endif()
+endforeach()
 include(cmake/EmbedRecipes.cmake) # presets/recipes/*.json -> generated source
 target_sources(vfx_session PRIVATE ${VFX_RECIPES_SOURCE})
 vfx_module(vfx_mcp STATIC src/mcp vfx_session)
@@ -106,6 +122,14 @@ if(VFX_BUILD_TESTS)
   vfx_test(vol vfx_nodes_vol vfx_nodes_base)
   vfx_test(render vfx_render vfx_nodes_base)
   vfx_test(export vfx_export vfx_nodes_base)
+  vfx_test(flow vfx_nodes_flow vfx_nodes_geo vfx_nodes_geomod vfx_nodes_geoattr vfx_nodes_img vfx_nodes_base)
+  vfx_test(io vfx_nodes_io vfx_export vfx_nodes_geo vfx_nodes_geomod vfx_nodes_base)
+  vfx_test(phys vfx_nodes_phys vfx_export vfx_nodes_geo vfx_nodes_geomod vfx_nodes_geoattr vfx_nodes_base)
+  vfx_test(liquid vfx_nodes_liquid vfx_export vfx_nodes_vol vfx_nodes_geo vfx_nodes_geomod vfx_nodes_base)
+  vfx_test(fx vfx_nodes_fx vfx_render vfx_export vfx_nodes_sim vfx_nodes_geo vfx_nodes_img vfx_nodes_imgfx vfx_nodes_base)
+  if(TARGET vfx_gpu)
+    vfx_test(gpu vfx_gpu vfx_render vfx_export vfx_nodes_fx vfx_nodes_sim vfx_nodes_vol vfx_nodes_geo vfx_nodes_geomod vfx_nodes_img vfx_nodes_imgfx vfx_nodes_base)
+  endif()
   vfx_test(session vfx_all)
   vfx_test(mcp vfx_all)
 
@@ -114,12 +138,12 @@ if(VFX_BUILD_TESTS)
     add_test(NAME cli_batch COMMAND vfxtool-cli batch ${CMAKE_SOURCE_DIR}/tests/cli/smoke.json)
     add_test(NAME cli_nodes COMMAND vfxtool-cli nodes --json)
     find_package(Python3 COMPONENTS Interpreter QUIET)
-    if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/tools/trace.py)
+    if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/tools/trace.py AND EXISTS ${CMAKE_SOURCE_DIR}/docs/spec)
       add_test(NAME spec_trace COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/trace.py --check --cli $<TARGET_FILE:vfxtool-cli>
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     endif()
     # The command tables, recipe list and counts in the documents are generated from the binary.
-    if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/tools/gen_docs.py)
+    if(Python3_Interpreter_FOUND AND EXISTS ${CMAKE_SOURCE_DIR}/tools/gen_docs.py AND EXISTS ${CMAKE_SOURCE_DIR}/docs/spec)
       add_test(NAME docs_generated COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/gen_docs.py --check --cli $<TARGET_FILE:vfxtool-cli>
                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     endif()

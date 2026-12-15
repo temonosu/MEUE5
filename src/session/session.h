@@ -85,6 +85,9 @@ struct PreviewOptions {
     std::string channels = "rgba"; // rgba | rgb | r | g | b | a
     int tile = 1;
     float exposure = 0;
+    // Nodes inside loops: which iteration to show, one entry per enclosing loop, outermost first
+    // (missing entries = iteration 0).
+    std::vector<int> iterations;
 };
 
 class Session {
@@ -109,6 +112,7 @@ public:
     void mutate(const std::string& label, const std::function<void(Graph&)>& fn, const std::string& mergeKey = {});
     bool canUndo() const { return !undo_.empty(); }
     bool canRedo() const { return !redo_.empty(); }
+    size_t undoCount() const { return undo_.size(); } // steps undo() can take back
     std::string undo(); // returns the label of the undone step; throws CommandError when empty
     std::string redo();
 
@@ -125,13 +129,50 @@ public:
     // Incremented whenever the graph, settings, frame or project changes (GUI refresh trigger).
     uint64_t changeCount() const { return changeCount_; }
 
+    // ------------------------------------------------------------ nested graphs (docs/spec/16-subnets-assets-loops.md)
+    // Containers (flow.subnet, flow.repeat, flow.foreach, asset instances) own an inner graph: node.sub.
+    // Every node knows its graph (node.graph); node ids are unique in the whole project.
+    //
+    // Node by path ("subnet1/noise1"; a leading '/' is optional), by name at the top level, or by
+    // numeric id at any level. Throws GraphError.
+    Node& resolveNode(const std::string& path) { return graph_.resolve(path); }
+    // The inner graph of the container at `containerPath`; "" or "/" is the top-level graph.
+    // Throws GraphError / CommandError (not a container).
+    Graph& graphAt(const std::string& containerPath);
+    // "subnet1/noise1": the names from the top level down to the node.
+    static std::string nodePath(const Node& node) { return Graph::pathOf(node); }
+    // Cooks a node at any nesting level in the context of its containers (outer inputs, promoted
+    // parameters). `iterations` picks the iteration of each enclosing loop, outermost first (missing
+    // entries = 0). Throws CookError; the names of inner nodes in errors are paths.
+    DataPtr cook(const Node& node, int output, double frame, const std::vector<int>& iterations = {});
+    // The evaluator of the graph `node` lives in: status(node.id), isTimeDependent(node.id) and
+    // cookCount() of inner nodes. Valid until the graph changes; null when the node is not in this project.
+    Evaluator* evaluatorFor(const Node& node);
+    // Whether `graph` (or a graph around it) is the inside of a locked asset instance: its nodes can be
+    // inspected but not edited until unlock_asset.
+    static bool isReadOnly(const Graph& graph);
+
+    // ------------------------------------------------------------ assets
+    // Directory for per-user data ($VFXTOOL_USER_DIR, else the platform's application-data folder);
+    // user assets live in its "assets" subdirectory.
+    static std::string userDirectory();
+    // Re-reads the asset directories (project, $VFXTOOL_ASSET_PATH, user, built-in) into the
+    // process-wide AssetLibrary. Called when a session starts and when the project file changes.
+    void rescanAssets();
+    // Files of the last scan that could not be used: [{"path", "error"}].
+    const json& assetProblems() const { return assetProblems_; }
+    // The directories the last scan looked at: [{"source", "path", "exists"}].
+    const json& assetDirectories() const { return assetDirectories_; }
+
     // ------------------------------------------------------------ evaluation helpers
     // Summary of a cooked output: counts, bounds, attributes / resolution, value ranges.
     static json summarize(const DataPtr& data);
-    // Status of a node (error, warnings, cook time, time dependence) as JSON.
+    // Status of a node (error, warnings, cook time, time dependence) as JSON. Works for inner nodes.
     json nodeStatus(const Node& node);
+    // A node as get_graph reports it. Inner nodes carry "path"; containers carry "subnet".
     json nodeToJson(const Node& node, bool allParams);
-    // Renders a display-ready preview (linear RGB, alpha 1) of a node's output. Throws CommandError.
+    // Renders a display-ready preview (linear RGB, alpha 1) of a node's output (a node at any nesting
+    // level; see PreviewOptions::iterations). Throws CommandError.
     std::shared_ptr<Image> renderPreview(const Node& node, const PreviewOptions& opt, json* info = nullptr);
     // Runs export nodes (all out.* nodes when `nodes` is empty) and writes the export package.
     json exportAssets(const std::vector<std::string>& nodes, const std::string& directory, double frame,
@@ -170,6 +211,8 @@ private:
     std::vector<UndoStep> undo_, redo_;
     std::deque<Activity> activity_;
     double startTime_ = 0;
+    json assetProblems_ = json::array();
+    json assetDirectories_ = json::array();
 };
 
 // Helpers shared by the command implementations.

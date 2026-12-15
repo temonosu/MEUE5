@@ -1,0 +1,266 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Ground Dust Shockwave Flipbook",
+    "category": "Flipbook",
+    "description": "A ground-level dust shockwave (landing impact / explosion base): a flat disc of dust on the ground is pushed outwards by a short burst of divergence (dust_sim source_expansion) against a closed floor (boundary_bottom = closed), so the dust rolls out hugging the ground; disturbance and MacCormack advection keep it lumpy. Rendered from a low three-quarter view (dust_render) and baked to T_DustWave_SubUV8x8 with fit-to-content cropping, edge padding and adaptive timing (more cells for the fast start). Tweak source_expansion for the speed, gravity for how flat it stays, albedo for the soil colour and $SEED for variations. In UE5 play it once on a camera-facing or ground-aligned sprite (SubUV 8x8) and scale the sprite by the manifest's content_scale."
+  },
+  "settings": {
+    "name": "DustWave",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "dust_render",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "dust_shape",
+      "type": "vol.shape",
+      "pos": [
+        0,
+        0.0
+      ],
+      "params": {
+        "resolution": 48,
+        "size": [
+          3.0,
+          0.3,
+          3.0
+        ],
+        "center": [
+          0.0,
+          0.15,
+          0.0
+        ],
+        "shape": "cylinder",
+        "radius": 0.7,
+        "softness": 0.3,
+        "density": {
+          "expr": "fit($F, $FSTART, $FSTART + 3, 2, 0)"
+        },
+        "tube_radius": 0.16
+      },
+      "inputs": {},
+      "comment": "A flat disc of dust on the ground (0.3 m slab) for the first 3 frames."
+    },
+    {
+      "id": 2,
+      "name": "dust_noise",
+      "type": "vol.noise",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "resolution": 32,
+        "frequency": 3.0,
+        "octaves": 3,
+        "gain": 0.5,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "contrast": 1.8,
+        "mode": "erode"
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "dust_shape",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Breaks the disc into clumps."
+    },
+    {
+      "id": 3,
+      "name": "dust_sim",
+      "type": "sim.smoke3d",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "resolution": 80,
+        "size": [
+          6.0,
+          1.6,
+          6.0
+        ],
+        "center": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "start_frame": {
+          "expr": "$FSTART - 1"
+        },
+        "source_density": 1.0,
+        "source_temperature": 0.0,
+        "source_noise": 0.3,
+        "buoyancy": 0.0,
+        "gravity": 0.25,
+        "vorticity": 4.0,
+        "turbulence": 1.0,
+        "turbulence_scale": 8.0,
+        "turbulence_mask": "density",
+        "dissipation": {
+          "expr": "fit($TN, 0.4, 1, 0.05, 2.5)"
+        },
+        "cooling": 1.0,
+        "velocity_damping": 0.2,
+        "pressure_iterations": 60,
+        "boundary": "open",
+        "boundary_bottom": "closed",
+        "advection": "maccormack",
+        "pressure_solver": "mgpcg",
+        "seed": {
+          "expr": "$SEED"
+        },
+        "source_expansion": {
+          "expr": "fit($F, $FSTART, $FSTART + 4, 100, 0)"
+        },
+        "disturbance": 0.6,
+        "disturbance_block": 2
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "dust_noise",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "source_expansion pushes the dust out radially; the closed floor turns it into a ground-hugging ring."
+    },
+    {
+      "id": 4,
+      "name": "dust_render",
+      "type": "img.rendervolume",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "width": 384,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 18.0,
+        "distance": 7.0,
+        "target": [
+          0.0,
+          0.3,
+          0.0
+        ],
+        "fov": 35.0,
+        "projection": "perspective",
+        "density_scale": 12.0,
+        "shadow_density": 3.0,
+        "steps": 128,
+        "shadow_steps": 32,
+        "light_dir": [
+          -0.5,
+          -0.8,
+          -0.3
+        ],
+        "light_color": [
+          1.25,
+          1.18,
+          1.05,
+          1.0
+        ],
+        "ambient": [
+          0.16,
+          0.15,
+          0.14,
+          1.0
+        ],
+        "albedo": [
+          0.62,
+          0.52,
+          0.4,
+          1.0
+        ],
+        "multi_scatter": 0.5,
+        "ambient_mode": "sky_ground",
+        "ground_color": [
+          0.12,
+          0.1,
+          0.07,
+          1.0
+        ],
+        "anisotropy": 0.2,
+        "light2_dir": [
+          0.6,
+          -0.2,
+          0.8
+        ],
+        "light2_color": [
+          0.3,
+          0.32,
+          0.38,
+          1.0
+        ],
+        "shadow_tint": [
+          1.2,
+          1.0,
+          0.85,
+          1.0
+        ],
+        "jitter": true
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "dust_sim",
+            "output": "density"
+          }
+        ]
+      },
+      "comment": "Sandy albedo, low three-quarter view, sky/ground ambient, cool rim light, warm shadow tint."
+    },
+    {
+      "id": 5,
+      "name": "dust_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "name": "DustWave",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "format": "png8",
+        "srgb": true,
+        "motion_vectors": true,
+        "mv_quality": "high",
+        "fit_to_content": true,
+        "edge_padding": true,
+        "timing": "adaptive",
+        "timing_strength": 0.7,
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "dust_render",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Cropped to the dust, padded, adaptive timing."
+    }
+  ]
+}

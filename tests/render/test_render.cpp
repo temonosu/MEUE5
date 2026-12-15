@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 using namespace vfxtest;
 
@@ -505,6 +506,36 @@ TEST_CASE("REQ-RENDER-005: wireframe, grid overlay and supersampling") {
         CHECK(img->width == 64);
         CHECK(img->at(32, 32).w == 1.0f);
     }
+}
+
+TEST_CASE("REQ-RENDER-006: a non-finite voxel counts as 0 on its own (same rule as the GPU upload)") {
+    // NaN / Inf voxels in density or temperature render exactly like the same voxels set to 0: the
+    // neighbouring samples keep interpolating instead of dropping to 0 (docs/spec/09 §1 error handling).
+    VolumeRenderOptions o;
+    o.width = o.height = 64;
+    o.camera = frontCamera(true, 2.2f, 5.0f);
+    o.autoFrame = false;
+    o.background = Vec4(0, 0, 0, 0);
+    Volume den = sphereVolume(24), temp = sphereVolume(16, 0.8f);
+    Volume denBad = den, tempBad = temp, denZero = den, tempZero = temp;
+    const float bad[3] = {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()};
+    int k = 0;
+    for (size_t i = 7; i < den.data.size(); i += 97, ++k) {
+        denBad.data[i] = bad[k % 3];
+        denZero.data[i] = 0.0f;
+    }
+    for (size_t i = 5; i < temp.data.size(); i += 41, ++k) {
+        tempBad.data[i] = bad[k % 3];
+        tempZero.data[i] = 0.0f;
+    }
+    o.temperature = &tempBad;
+    const auto withBad = renderVolumeCpu(denBad, o);
+    o.temperature = &tempZero;
+    const auto withZero = renderVolumeCpu(denZero, o);
+    REQUIRE(withBad->data.size() == withZero->data.size());
+    size_t differ = 0;
+    for (size_t i = 0; i < withBad->data.size(); ++i) differ += withBad->data[i] != withZero->data[i];
+    CHECK(differ == 0);
 }
 
 TEST_CASE("REQ-RENDER-006: volume beauty and alpha") {

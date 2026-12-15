@@ -5,9 +5,12 @@
 #include "mcp/transport.h"
 #include "session/session.h"
 
+#include "render/render.h"
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -32,12 +35,14 @@ Usage:
   vfxtool-cli nodes [--json|--markdown]     list node types
   vfxtool-cli commands [--json]             list commands / MCP tools
   vfxtool-cli recipes                       list effect recipes
+  vfxtool-cli assets [--json]               list reusable assets (asset.<name> node types) and where they come from
   vfxtool-cli version
 
 Common options:
   --project FILE   open a project first (mcp, call, batch); with --save a missing file starts a new project
   --save           save the project after 'call' / 'batch'
   --image FILE     write the first image returned by 'call' to FILE
+  --renderer R     cpu (default), gpu or auto; also read from the VFXTOOL_RENDERER environment variable
   --keep-going     batch: continue after a failing command
 )";
 
@@ -221,7 +226,26 @@ int cmdRender(const Args& a) {
     if (a.has("--node")) args["node"] = a.get("--node");
     if (a.has("--frame")) args["frame"] = std::atof(a.get("--frame").c_str());
     if (a.has("--size")) args["size"] = std::atoi(a.get("--size").c_str());
-    std::cout << session.execute("render_preview", args, "cli").data.dump(2) << "\n";
+    const json result = session.execute("render_preview", args, "cli").data;
+    std::cout << result.dump(2) << "\n";
+    if (result.contains("renderer_note")) std::cerr << "vfxtool-cli: " << result["renderer_note"].get<std::string>() << "\n";
+    return 0;
+}
+
+// Lists the assets of the asset library (and of --project): name, source, ports and description.
+int cmdAssets(const Args& a) {
+    Session session;
+    if (a.has("--project")) session.openProject(a.get("--project"));
+    const json result = session.execute("list_assets", json::object(), "cli").data;
+    if (a.has("--json")) {
+        std::cout << result.dump(2) << "\n";
+        return 0;
+    }
+    for (const json& e : result["assets"])
+        std::cout << e.value("type", std::string()) << "\t" << e.value("source", std::string()) << "\t" << e.value("version", std::string()) << "\t"
+                  << e.value("description", std::string()) << "\n";
+    for (const json& p : result["problems"]) std::cerr << "vfxtool-cli: " << p.value("path", std::string()) << ": " << p.value("error", std::string()) << "\n";
+    std::cerr << result["assets"].size() << " assets\n";
     return 0;
 }
 
@@ -270,6 +294,20 @@ int main(int argc, char** argv) {
     }
     const std::string cmd = argv[1];
     const Args a = parseArgs(argc, argv, 2);
+    // Renderer: --renderer beats VFXTOOL_RENDERER; the default is the CPU renderer.
+    {
+        std::string choice = a.has("--renderer") ? a.get("--renderer") : std::string();
+        if (choice.empty())
+            if (const char* env = std::getenv("VFXTOOL_RENDERER")) choice = env;
+        if (!choice.empty()) {
+            RenderBackend rb;
+            if (!parseRenderBackend(choice, rb)) {
+                std::cerr << "vfxtool-cli: --renderer must be cpu, gpu or auto (got '" << choice << "')\n";
+                return 2;
+            }
+            setRenderBackend(rb);
+        }
+    }
     try {
         if (cmd == "mcp") return cmdMcp(a);
         if (cmd == "call") return cmdCall(a);
@@ -278,6 +316,7 @@ int main(int argc, char** argv) {
         if (cmd == "render") return cmdRender(a);
         if (cmd == "nodes") return cmdNodes(a);
         if (cmd == "commands") return cmdCommands(a);
+        if (cmd == "assets") return cmdAssets(a);
         if (cmd == "recipes") {
             for (const RecipeInfo& r : Session::recipes()) std::cout << r.name << "\t" << r.title << "\t" << r.description << "\n";
             return 0;

@@ -7,10 +7,10 @@
 namespace vfx {
 namespace {
 
-int channelDimOf(const CookContext& ctx, std::string_view name) {
-    const ParamDef* pd = ctx.node().def->findParam(name);
-    return pd ? pd->components() : 0; // 0 for non-numeric parameters -> "unknown channel"
-}
+// ch("name") reads one of this node's numeric parameters; ch("../name") / ch("../../name") a
+// parameter of an enclosing container, exactly like parameter expressions (REQ-EXPR-011).
+// 0 -> "unknown channel" compile error.
+int channelDimOf(const CookContext& ctx, std::string_view name) { return ctx.channelDim(name); }
 int rampDimOf(const CookContext& ctx, std::string_view name) {
     const ParamDef* pd = ctx.node().def->findParam(name);
     if (!pd) return 0;

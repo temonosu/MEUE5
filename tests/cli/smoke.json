@@ -14,5 +14,20 @@
   {"command": "evaluate_expression", "args": {"expression": "$FEND - $FSTART + 1"}},
   {"command": "undo"},
   {"command": "redo"},
-  {"command": "get_graph"}
+  {"command": "get_graph"},
+  {"command": "edit_graph", "args": {"operations": [
+    {"op": "create", "type": "img.blur", "name": "soft", "inputs": {"image": "noise"}, "params": {"radius": 2}},
+    {"op": "collapse", "nodes": ["soft"], "name": "fx"},
+    {"op": "promote", "node": "fx/soft", "param": "radius", "name": "amount"},
+    {"op": "create", "type": "img.blur", "name": "pass", "inputs": {"image": "fx"}, "params": {"radius": 1}},
+    {"op": "collapse", "nodes": ["pass"], "name": "again", "type": "flow.repeat"},
+    {"op": "create", "type": "asset.radial_ring_mask", "name": "ringmask", "params": {"size": 64}},
+    {"op": "create", "type": "asset.erode_trail", "name": "trail", "inputs": {"image": "ringmask"}, "params": {"iterations": 3}}
+  ], "inspect": "trail"}},
+  {"command": "get_graph", "args": {"parent": "fx"}},
+  {"command": "inspect_node", "args": {"node": "again/pass", "iteration": 2}},
+  {"command": "render_preview", "args": {"node": "trail/keep_brightest", "size": 32, "iteration": 1}},
+  {"command": "list_assets"},
+  {"command": "expand_subnet", "args": {"node": "fx"}},
+  {"command": "get_guide", "args": {"topic": "subnets"}}
 ]

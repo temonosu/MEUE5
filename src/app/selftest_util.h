@@ -117,5 +117,12 @@ void runInteractionPass(App& app, GLFWwindow* window, Offscreen& off, const std:
 // Second part of step 6: edits in progress when something else happens (selection change, save, quit,
 // project replaced by an agent), undo grouping, key routing, dialogs that create directories.
 void runEditSafetyPass(App& app, GLFWwindow* window, Offscreen& off, const std::string& dir, Checker& c);
+// Step 2b: scenes in the viewport / inspector / graph (registers the self-test-only "selftest.scene" type).
+void runScenePass(App& app, GLFWwindow* window, Offscreen& off, const std::string& dir, Checker& c);
+// Step 6c: renderer choice, playback modes and speed, exposure, playblast, File parameters.
+void runViewerToolsPass(App& app, GLFWwindow* window, Offscreen& off, const std::string& dir, Checker& c);
+// Step 6d: subnets, loops and assets (navigation, collapse / expand, promote, Save as Asset, Assets panel,
+// locked instances, the loop iteration selector).
+void runSubnetPass(App& app, GLFWwindow* window, Offscreen& off, const std::string& dir, Checker& c);
 
 } // namespace vfx::app

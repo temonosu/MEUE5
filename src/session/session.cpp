@@ -87,7 +87,38 @@ std::string base64Encode(const uint8_t* data, size_t n) {
 
 std::vector<uint8_t> encodePreviewPng(const Image& img) { return encodePng(img, 3, 8, true); }
 
-Session::Session() : eval_(&graph_), startTime_(nowSeconds()) {}
+Session::Session() : eval_(&graph_), startTime_(nowSeconds()) { rescanAssets(); }
+
+// ---------------------------------------------------------------- nested graphs
+
+Graph& Session::graphAt(const std::string& containerPath) {
+    if (containerPath.empty() || containerPath == "/") return graph_;
+    Node& c = graph_.resolve(containerPath);
+    if (!c.sub)
+        throw CommandError("'" + Graph::pathOf(c) + "' (" + c.def->name + ") is not a subnet, loop or asset, so it has no inner graph");
+    return *c.sub;
+}
+
+DataPtr Session::cook(const Node& node, int output, double frame, const std::vector<int>& iterations) {
+    std::vector<NodeId> path{node.id};
+    for (const Graph* g = node.graph; g && g->owner(); g = g->parent()) path.insert(path.begin(), g->owner()->id);
+    return eval_.cookPath(path, output, frame, iterations);
+}
+
+Evaluator* Session::evaluatorFor(const Node& node) {
+    if (!node.graph) return nullptr;
+    try {
+        return eval_.scopeOf(*node.graph);
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
+bool Session::isReadOnly(const Graph& graph) {
+    for (const Graph* g = &graph; g && g->owner(); g = g->parent())
+        if (g->owner()->locked) return true;
+    return false;
+}
 
 // ---------------------------------------------------------------- undo
 
@@ -103,8 +134,10 @@ void Session::restore(const std::string& snapshot) {
     changed();
 }
 
+// Undo snapshots are complete project JSON: also the inner graphs of locked asset instances and every
+// embedded definition, so that a restore brings back every node with the id it had.
 void Session::mutate(const std::string& label, const std::function<void(Graph&)>& fn, const std::string& mergeKey) {
-    std::string before = graph_.toJson().dump();
+    std::string before = graph_.toJson(true).dump();
     try {
         fn(graph_);
     } catch (...) {
@@ -122,7 +155,7 @@ std::string Session::undo() {
     if (undo_.empty()) throw CommandError("nothing to undo");
     UndoStep step = std::move(undo_.back());
     undo_.pop_back();
-    redo_.push_back({step.label, {}, graph_.toJson().dump()});
+    redo_.push_back({step.label, {}, graph_.toJson(true).dump()});
     restore(step.snapshot);
     dirty_ = true;
     return step.label;
@@ -132,7 +165,7 @@ std::string Session::redo() {
     if (redo_.empty()) throw CommandError("nothing to redo");
     UndoStep step = std::move(redo_.back());
     redo_.pop_back();
-    undo_.push_back({step.label, {}, graph_.toJson().dump()});
+    undo_.push_back({step.label, {}, graph_.toJson(true).dump()});
     restore(step.snapshot);
     dirty_ = true;
     return step.label;
@@ -148,6 +181,7 @@ void Session::newProject() {
     redo_.clear();
     dirty_ = false;
     frame_ = 0;
+    rescanAssets();
     changed();
 }
 
@@ -171,10 +205,20 @@ void Session::openProject(const std::string& path) {
     } catch (const std::exception& e) {
         throw CommandError("'" + path + "' is not valid JSON: " + e.what());
     }
-    graph_.fromJson(j); // throws GraphError and leaves the graph untouched on failure
-    eval_.clearState();
+    // Assets next to the project file take part in loading it (a definition the file does not embed).
+    // When the load fails the library goes back to what the open project sees.
+    const std::string previousPath = projectPath_;
     std::error_code ec;
     projectPath_ = fs::absolute(path, ec).lexically_normal().string();
+    rescanAssets();
+    try {
+        graph_.fromJson(j); // throws GraphError and leaves the graph untouched on failure
+    } catch (...) {
+        projectPath_ = previousPath;
+        rescanAssets();
+        throw;
+    }
+    eval_.clearState();
     fs::current_path(fs::path(projectPath_).parent_path(), ec); // relative file parameters resolve against the project
     undo_.clear();
     redo_.clear();
@@ -193,9 +237,11 @@ void Session::saveProject(const std::string& path) {
     const std::string text = graph_.toJson().dump(2) + "\n";
     std::string err;
     if (!writeFileBytes(p.string(), text.data(), text.size(), &err)) throw CommandError("cannot write '" + p.string() + "': " + err);
+    const bool moved = projectPath_ != p.string();
     projectPath_ = p.string();
     fs::current_path(p.parent_path(), ec);
     dirty_ = false;
+    if (moved) rescanAssets(); // the project's own assets/ directory is now another one
     changed();
 }
 
@@ -256,6 +302,26 @@ json Session::summarize(const DataPtr& data) {
             }
             j["channels_note"] = "values are linear RGBA";
         }
+    } else if (data->type() == DataType::Scene) {
+        const Scene& sc = static_cast<const Scene&>(*data);
+        json items = json::array();
+        for (const SceneItem& it : sc.items) {
+            json e;
+            e["name"] = it.name;
+            e["kind"] = it.kind == SceneItemKind::Sprites ? "sprites" : "mesh";
+            static const char* const blends[] = {"opaque", "alpha", "additive", "premultiplied"};
+            e["blend"] = blends[(size_t)it.material.blend & 3];
+            if (it.geometry) {
+                e["points"] = it.geometry->pointCount();
+                if (it.kind == SceneItemKind::Mesh) e["primitives"] = it.geometry->primCount();
+            }
+            if (it.material.texture) e["texture"] = json::array({it.material.texture->width, it.material.texture->height});
+            items.push_back(std::move(e));
+        }
+        j["items"] = std::move(items);
+        j["lights"] = sc.lights.size();
+        const BBox b = sceneRenderBounds(sc);
+        if (b.valid()) j["bounds"] = {{"min", tidyArray(&b.min.x, 3)}, {"max", tidyArray(&b.max.x, 3)}};
     } else if (data->type() == DataType::Volume) {
         const Volume& v = static_cast<const Volume&>(*data);
         j["resolution"] = json::array({v.nx, v.ny, v.nz});
@@ -289,11 +355,13 @@ json Session::summarize(const DataPtr& data) {
 
 json Session::nodeStatus(const Node& node) {
     json j = json::object();
+    Evaluator* ev = evaluatorFor(node);
+    if (!ev) return j;
     try {
-        if (eval_.isTimeDependent(node.id)) j["time_dependent"] = true;
+        if (ev->isTimeDependent(node.id)) j["time_dependent"] = true;
     } catch (const std::exception&) {
     }
-    if (const NodeStatus* st = eval_.status(node.id)) {
+    if (const NodeStatus* st = ev->status(node.id)) {
         if (!st->error.empty()) j["error"] = st->error;
         if (!st->warnings.empty()) j["warnings"] = st->warnings;
         if (st->cooked) j["cook_ms"] = tidy(st->cookMs);
@@ -303,14 +371,16 @@ json Session::nodeStatus(const Node& node) {
 
 json Session::nodeToJson(const Node& node, bool allParams) {
     json j;
+    const Graph& own = node.graph ? *node.graph : graph_;
     j["name"] = node.name;
+    if (own.owner()) j["path"] = Graph::pathOf(node);
     j["type"] = node.def->name;
     json inputs = json::object();
     for (size_t p = 0; p < node.inputs.size(); ++p) {
         if (node.inputs[p].empty()) continue;
         json links = json::array();
         for (const Link& l : node.inputs[p]) {
-            const Node* src = graph_.find(l.node);
+            const Node* src = own.find(l.node);
             if (!src) continue;
             std::string s = src->name;
             if (l.output > 0 && (size_t)l.output < src->def->outputs.size()) s += "." + src->def->outputs[(size_t)l.output].name;
@@ -328,8 +398,23 @@ json Session::nodeToJson(const Node& node, bool allParams) {
     if (!params.empty()) j["params"] = std::move(params);
     if (node.bypass) j["bypass"] = true;
     if (!node.comment.empty()) j["comment"] = node.comment;
-    if (graph_.displayNode == node.id) j["display"] = true;
+    if (own.displayNode == node.id) j["display"] = true;
     j["position"] = json::array({std::round(node.x), std::round(node.y)});
+    if (node.sub) {
+        // What is inside: enough to decide whether to look (get_graph {parent}) without listing it.
+        json sub;
+        sub["kind"] = node.baseDef->name;
+        sub["nodes"] = node.sub->nodes().size();
+        if (!node.asset.empty()) {
+            sub["asset"] = node.asset;
+            sub["locked"] = node.locked;
+        }
+        json promoted = json::array();
+        for (size_t k = node.baseParamCount; k < node.def->params.size(); ++k) promoted.push_back(node.def->params[k].name);
+        sub["params"] = std::move(promoted);
+        if (const Node* d = node.sub->find(node.sub->displayNode)) sub["display_node"] = d->name;
+        j["subnet"] = std::move(sub);
+    }
     json st = nodeStatus(node);
     if (!st.empty()) j["status"] = std::move(st);
     return j;
@@ -337,10 +422,21 @@ json Session::nodeToJson(const Node& node, bool allParams) {
 
 // ---------------------------------------------------------------- preview
 
+namespace {
+// A render that asked for the GPU and was drawn by the CPU renderer says so in the result.
+std::shared_ptr<Image> withRendererNote(std::shared_ptr<Image> image, json* info) {
+    if (info && renderBackend() != RenderBackend::Cpu) {
+        const std::string why = renderFallbackReason();
+        if (!why.empty()) (*info)["renderer_note"] = "drawn with the CPU renderer instead of the GPU: " + why;
+    }
+    return image;
+}
+} // namespace
+
 std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOptions& opt, json* info) {
     DataPtr data;
     try {
-        data = eval_.cook(node.id, opt.output, opt.frame);
+        data = cook(node, opt.output, opt.frame, opt.iterations);
     } catch (const CookError& e) {
         throw CommandError("cook failed at node '" + e.nodeName + "': " + e.what());
     }
@@ -360,7 +456,7 @@ std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOpt
         }
         const Image& img = static_cast<const Image&>(*data);
         if (info) { (*info)["width"] = img.width; (*info)["height"] = img.height; }
-        return renderImagePreview(img, vo);
+        return withRendererNote(renderImagePreview(img, vo), info); // the image itself may come from a render node
     }
 
     Camera cam;
@@ -390,10 +486,12 @@ std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOpt
         ro.supersample = size <= 1024 ? 2 : 1;
         ImagePtr tex;
         if (!opt.textureNode.empty()) {
-            const Node& tn = graph_.resolve(opt.textureNode);
+            // A plain name is looked up next to the previewed node first, then as a path from the top.
+            const Node* local = opt.textureNode.find('/') == std::string::npos && node.graph ? node.graph->findByName(opt.textureNode) : nullptr;
+            const Node& tn = local ? *local : graph_.resolve(opt.textureNode);
             DataPtr td;
             try {
-                td = eval_.cook(tn.id, 0, opt.frame);
+                td = cook(tn, 0, opt.frame, opt.iterations);
             } catch (const CookError& e) {
                 throw CommandError("cook failed at node '" + e.nodeName + "': " + e.what());
             }
@@ -415,7 +513,23 @@ std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOpt
             const BBox b = geo.bounds();
             (*info)["bounds"] = {{"min", vec3Json(b.min)}, {"max", vec3Json(b.max)}};
         }
-        return renderGeometry(geo, ro);
+        return withRendererNote(renderGeometry(geo, ro), info);
+    }
+
+    if (data->type() == DataType::Scene) {
+        const Scene& scene = static_cast<const Scene&>(*data);
+        SceneRenderOptions so;
+        so.width = so.height = size;
+        so.camera = cam;
+        so.autoFrame = !manual;
+        so.supersample = size <= 1024 ? 2 : 1;
+        so.showGrid = opt.grid;
+        so.exposure = opt.exposure; // the same viewer exposure the GUI applies (before bloom / tone mapping)
+        if (opt.hasBackground) {
+            so.overrideBackground = true;
+            so.background = background;
+        }
+        return withRendererNote(renderScene(scene, so), info);
     }
 
     const Volume& vol = static_cast<const Volume&>(*data);
@@ -437,7 +551,7 @@ std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOpt
         ro.autoFrame = !manual;
         ro.densityScale = opt.densityScale * 0.5f;
         ro.background = background;
-        return renderVolume(mag, ro);
+        return withRendererNote(renderVolume(mag, ro), info);
     }
     VolumeRenderOptions ro;
     ro.width = ro.height = size;
@@ -445,7 +559,7 @@ std::shared_ptr<Image> Session::renderPreview(const Node& node, const PreviewOpt
     ro.autoFrame = !manual;
     ro.densityScale = opt.densityScale;
     ro.background = background;
-    return renderVolume(vol, ro);
+    return withRendererNote(renderVolume(vol, ro), info);
 }
 
 // ---------------------------------------------------------------- export
@@ -548,21 +662,46 @@ std::vector<std::string> Session::applyRecipe(const std::string& name, const std
         for (const auto& n : g.nodes()) { maxY = any ? std::max(maxY, n->y) : n->y; any = true; }
         for (const auto& n : src.nodes()) minSrcY = std::min(minSrcY, n->y);
         const float dy = any ? maxY + 140.0f - minSrcY : 0.0f;
-        std::unordered_map<NodeId, NodeId> map;
-        for (const auto& sn : src.nodes()) {
-            Node& n = g.addNode(sn->def->name, prefix.empty() ? sn->name : prefix + sn->name);
-            n.params = sn->params;
-            n.x = sn->x;
-            n.y = sn->y + dy;
-            n.bypass = sn->bypass;
-            n.comment = sn->comment;
-            map[sn->id] = n.id;
-            created.push_back(n.name);
+
+        // Asset definitions the recipe uses: the project gets the ones it does not embed yet. When the
+        // project already embeds another definition under the same name, the recipe's instances come in
+        // unlocked with their own inner graph, so they still do what the recipe intends.
+        json assetsAdded = json::array(), assetsKept = json::array();
+        std::vector<std::string> differing;
+        for (const auto& [aname, def] : src.assets) {
+            const auto it = g.assets.find(aname);
+            if (it == g.assets.end()) {
+                g.assets[aname] = def;
+                assetsAdded.push_back(aname);
+            } else if (assetContentHash(it->second) != assetContentHash(def)) {
+                differing.push_back(aname);
+                assetsKept.push_back(aname);
+            }
         }
-        for (const auto& sn : src.nodes())
-            for (size_t p = 0; p < sn->inputs.size(); ++p)
-                for (const Link& l : sn->inputs[p]) g.connect(map.at(l.node), l.output, map.at(sn->id), (int)p);
-        if (src.displayNode && map.count(src.displayNode)) g.displayNode = map[src.displayNode];
+        // The nodes travel as project JSON (inner graphs of containers included), renamed with the prefix.
+        std::vector<NodeId> ids;
+        for (const auto& sn : src.nodes()) ids.push_back(sn->id);
+        json entries = src.nodesToJson(ids, true);
+        std::function<void(json&)> unlockDiffering = [&](json& list) {
+            for (json& e : list) {
+                const std::string type = e.value("type", std::string());
+                for (const std::string& d : differing)
+                    if (type == "asset." + d) e["unlocked"] = true;
+                if (e.contains("subgraph") && e["subgraph"].is_object() && e["subgraph"].contains("nodes")) unlockDiffering(e["subgraph"]["nodes"]);
+            }
+        };
+        if (!differing.empty()) unlockDiffering(entries);
+        for (json& e : entries) {
+            e["name"] = prefix + e["name"].get<std::string>();
+            if (e.contains("pos") && e["pos"].is_array() && e["pos"].size() == 2) e["pos"][1] = e["pos"][1].get<float>() + dy;
+            if (e.contains("inputs"))
+                for (auto& port : e["inputs"])
+                    for (json& link : port) link["node"] = prefix + link["node"].get<std::string>();
+        }
+        const std::vector<Node*> made = g.importNodes(entries, false);
+        for (const Node* n : made) created.push_back(n->name);
+        for (size_t k = 0; k < made.size() && k < ids.size(); ++k)
+            if (src.displayNode && ids[k] == src.displayNode) g.displayNode = made[k]->id;
         // The recipe's expressions refer to its project globals ($SEED, $RADIUS, ...): bring over the
         // ones the project does not define yet. Existing ones keep the project's value.
         json added = json::object(), kept = json::object();
@@ -578,6 +717,8 @@ std::vector<std::string> Session::applyRecipe(const std::string& name, const std
         if (info) {
             if (!added.empty()) (*info)["globals_added"] = std::move(added);
             if (!kept.empty()) (*info)["globals_kept"] = std::move(kept);
+            if (!assetsAdded.empty()) (*info)["assets_added"] = std::move(assetsAdded);
+            if (!assetsKept.empty()) (*info)["assets_kept"] = std::move(assetsKept);
         }
         g.touch();
     });

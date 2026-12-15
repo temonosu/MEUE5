@@ -1,0 +1,175 @@
+// A renderable snapshot of a complete effect at one frame: meshes, sprite particles and lights with
+// VFX materials, plus environment and post-process settings. fx.* nodes build scenes, renderScene()
+// (render/render.h) draws them with the CPU or the GPU renderer, and the viewport / render_preview
+// show them, so the combined effect can be judged before it is rebuilt in Unreal Engine.
+//
+// The exact rendering semantics (pass order, sorting, blend equations, every material term, depth
+// fade, refraction, bloom, tone mapping, colour space, straight-alpha output) are specified in
+// docs/spec/19-effect-preview.md §4. The CPU renderer (src/render/scene_render.cpp) is the reference;
+// a GPU implementation must reproduce it within the tolerances given there.
+//
+// A Scene is immutable data like every other graph value. Everything in it is already evaluated for
+// the frame it was cooked at (sprite positions, flipbook frame, erosion threshold, UV offsets, ...).
+// Fields marked "export only" are not used by the renderer; out.effect writes them to FX_<name>.json.
+#pragma once
+#include "core/data.h"
+#include "core/geometry.h"
+#include "core/image.h"
+#include "core/math.h"
+
+#include <string>
+#include <vector>
+
+namespace vfx {
+
+enum class SceneBlend : uint8_t {
+    Opaque = 0,    // depth tested and written; alpha-tested at 0.5 (UE "Masked")
+    Alpha,         // translucent: C = c*a + C*(1-a)              (UE "Translucent")
+    Additive,      // translucent: C = C + c*a                    (UE "Additive")
+    Premultiplied, // translucent: C = c + C*(1-a), c not scaled  (UE "AlphaComposite")
+};
+
+enum class SceneItemKind : uint8_t {
+    Mesh = 0, // closed polygons of `geometry` (fan-triangulated); polylines and loose points are ignored
+    Sprites,  // one quad per point of `geometry` (every point, whether or not it is used by a primitive)
+};
+
+enum class SpriteFacing : uint8_t {
+    Camera = 0, // in the camera's view plane (screen aligned), rotated by "spriterot"
+    Velocity,   // long axis (u) along the view-plane projection of "v", stretched by `stretch` seconds
+    Horizontal, // lies flat on the ground plane (normal +Y), rotated about +Y by "spriterot"
+};
+
+// Upstream node names of the inputs a layer was built from (export only): out.effect matches them
+// against the out.* nodes of the graph to name the exported textures / meshes a material uses.
+struct SceneSourceRefs {
+    std::string texture, motionVectors, erosion, distortion, sixWayPositive, sixWayNegative, geometry, instanceMesh;
+};
+
+// A VFX material in the vocabulary of an Unreal translucent / additive material.
+// Texture channels are linear. A null texture means "white" (meshes) or "soft disc" (sprites).
+struct SceneMaterial {
+    SceneBlend blend = SceneBlend::Alpha;
+    bool lit = false;           // true: Lambert from the scene lights + ambient; false: unlit / emissive
+    bool doubleSided = true;    // false culls back faces of meshes (sprites are always two-sided)
+    bool useVertexColor = true; // multiply by the Cd / Alpha attributes (points or vertices)
+
+    Vec4 tint{1, 1, 1, 1};  // multiplies colour and alpha
+    float emissive = 1.0f;  // HDR multiplier on the colour of unlit materials (values > 1 feed bloom)
+
+    // Base colour (RGBA). For Sprites the per-point "frame" attribute (float) selects the flipbook cell
+    // when the grid is larger than 1 x 1; for meshes `frame` below is used.
+    ImagePtr texture;
+    int subUVColumns = 1, subUVRows = 1; // flipbook grid of `texture` (1 x 1 = plain texture)
+    float frame = 0.0f;                  // flipbook frame for meshes (fractional = blend to the next)
+    bool frameBlend = true;              // cross-fade between consecutive flipbook frames
+    ImagePtr motionVectors;              // optional motion-vector atlas (same grid; RG, 0.5 = still), see out.flipbook
+    float motionVectorScale = 0.0f;      // displacement in cell UV at RG = 1 (out.flipbook mv_max_displacement)
+    Vec2 uvOffset{0, 0}, uvScale{1, 1};  // uv' = uv * uvScale + uvOffset before sampling `texture`
+    Vec2 uvScroll{0, 0};                 // export only: UV per second that produced uvOffset (UE Panner speed)
+
+    // Erosion / dissolve: pixels whose erosion value (R of the texture) is below `erosionThreshold`
+    // disappear (threshold <= 0 disables it); `erosionSoftness` widens the edge above the threshold and
+    // `edgeColor` (HDR RGB, alpha unused) lights a band of `edgeWidth` above the threshold (burning edge).
+    ImagePtr erosionTexture;
+    float erosionThreshold = 0.0f;
+    float erosionSoftness = 0.05f;
+    Vec4 edgeColor{0, 0, 0, 0};
+    float edgeWidth = 0.0f;
+    Vec2 erosionUvOffset{0, 0}, erosionUvScale{1, 1};
+    Vec2 erosionUvScroll{0, 0}; // export only
+
+    // UV distortion: `distortionTexture` RG (0.5 = none) shifts the base and erosion UVs by
+    // (RG - 0.5) * 2 * distortionStrength.
+    ImagePtr distortionTexture;
+    float distortionStrength = 0.0f;
+    Vec2 distortionUvOffset{0, 0}, distortionUvScale{1, 1};
+    Vec2 distortionUvScroll{0, 0}; // export only
+
+    float fresnelPower = 0.0f;    // > 0: f = pow(1 - |N.V|, power); alpha *= lerp(1, f, s) for s = fresnelStrength >= 0
+    float fresnelStrength = 0.0f; // negative: alpha *= lerp(1, 1 - f, -s) (fades the silhouette instead of the centre)
+    float depthFade = 0.0f;       // metres over which the item fades where it meets opaque geometry (soft particles)
+    float refraction = 0.0f;      // > 0: shifts the opaque scene seen through the item (heat haze, shockwave)
+
+    // Six-way lighting (lit smoke flipbooks, img.rendervolume layout): both maps set -> the colour comes
+    // from the lightmaps lit by the scene lights (the base texture is not used); alpha = positive.A.
+    ImagePtr sixWayPositive, sixWayNegative;
+    Vec3 emissionColor{0, 0, 0}; // six-way: colour multiplied by negative.A (emission) and added
+
+    SceneSourceRefs sources; // export only
+};
+
+struct SceneItem {
+    std::string name;      // the layer's node name (shown in summaries, FX_<name>.json layer name)
+    std::string layerType; // export only: "sprite" | "particles" | "mesh" | "" (other producers)
+    SceneItemKind kind = SceneItemKind::Mesh;
+    // Mesh: polygons with P, N, uv, Cd, Alpha. Sprites: points with P, pscale, Cd, Alpha, v, spriterot, frame.
+    GeometryPtr geometry;
+    Mat4 transform = Mat4::identity();
+    SceneMaterial material;
+    SpriteFacing facing = SpriteFacing::Camera;
+    float stretch = 0.0f;   // Velocity facing: extra half length = 0.5 * stretch * |v in the view plane|
+    float sizeScale = 1.0f; // multiplies the sprite size (pscale = half width in metres, default 0.05)
+    float aspect = 1.0f;    // sprite height / width (Camera, Horizontal) or width / length (Velocity)
+    int sortPriority = 0;   // translucent items with a higher priority draw later (on top)
+    float life = -1.0f;     // export only: normalised layer life at this frame (-1 = not a timed layer)
+};
+
+struct SceneLight {
+    enum class Type : uint8_t { Directional = 0, Point };
+    std::string name;
+    Type type = Type::Directional;
+    Vec3 position{0, 2, 0};               // Point
+    Vec3 direction{-0.4f, -0.8f, -0.45f}; // Directional: the direction the light travels
+    Vec3 color{1, 1, 1};
+    float intensity = 1.0f;
+    float radius = 5.0f;                  // Point: distance at which the light has faded to zero
+};
+
+struct SceneEnvironment {
+    Vec4 background{0.02f, 0.02f, 0.025f, 1.0f}; // alpha < 1 gives a transparent background
+    bool backgroundGradient = false;              // true: vertical gradient backgroundTop (top row) -> background (bottom row)
+    Vec4 backgroundTop{0.06f, 0.06f, 0.08f, 1.0f};
+    Vec3 ambient{0.25f, 0.25f, 0.28f};
+    bool ground = false;                          // opaque lit ground plane on y = groundHeight
+    float groundHeight = 0.0f;
+    Vec3 groundColor{0.18f, 0.18f, 0.19f};
+    float groundSize = 20.0f;                     // metres (square, centred under the content)
+};
+
+struct ScenePost {
+    float exposure = 0.0f;       // stops
+    float bloomIntensity = 0.0f; // 0 = off
+    float bloomThreshold = 1.0f; // linear luminance above which pixels bloom
+    float bloomRadius = 0.02f;   // Gaussian sigma as a fraction of the image height
+    enum class Tonemap : uint8_t { None = 0, Aces, Reinhard };
+    Tonemap tonemap = Tonemap::None;
+};
+
+// Camera suggested by fx.scene. renderScene uses it instead of auto framing (SceneRenderOptions::
+// useSceneCamera), so a playing effect is not re-framed every frame. Same conventions as render's Camera.
+struct SceneCamera {
+    bool valid = false;
+    Vec3 target{0, 0.5f, 0};
+    float yaw = 30.0f, pitch = 12.0f, distance = 6.0f, fovY = 40.0f;
+};
+
+class Scene final : public Data {
+public:
+    DataType type() const override { return DataType::Scene; }
+    size_t memoryUsage() const override {
+        // Geometry and textures are shared with the nodes that made them; count the scene's own storage.
+        return sizeof(*this) + items.capacity() * sizeof(SceneItem) + lights.capacity() * sizeof(SceneLight);
+    }
+
+    std::vector<SceneItem> items;
+    std::vector<SceneLight> lights;
+    SceneEnvironment environment;
+    ScenePost post;
+    SceneCamera camera;
+    bool hasEnvironment = false; // set by fx.scene; merges keep the environment / post / camera of the first input that has one
+};
+
+using ScenePtr = std::shared_ptr<const Scene>;
+
+} // namespace vfx

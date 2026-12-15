@@ -90,7 +90,7 @@ ImVec2 App::screenToGraph(ImVec2 s) const {
 }
 
 bool App::graphNodeRect(NodeId id, ImVec2& min, ImVec2& max) const {
-    const Node* n = session_.graph().find(id);
+    const Node* n = viewGraph().find(id);
     if (!n) return false;
     min = graphToScreen(n->x, n->y);
     max = graphToScreen(n->x + kNodeW, n->y + nodeHeight(*n));
@@ -98,13 +98,13 @@ bool App::graphNodeRect(NodeId id, ImVec2& min, ImVec2& max) const {
 }
 
 ImVec2 App::graphPin(NodeId id, int port, bool input) const {
-    const Node* n = session_.graph().find(id);
+    const Node* n = viewGraph().find(id);
     if (!n) return ImVec2(0, 0);
     return graphToScreen(input ? n->x : n->x + kNodeW, n->y + pinY(port));
 }
 
 void App::fitGraph(ImVec2 canvasSize) {
-    const auto& nodes = session_.graph().nodes();
+    const auto& nodes = viewGraph().nodes();
     if (nodes.empty()) {
         graph_.zoom = 1.0f;
         graph_.pan = ImVec2(40, 40);
@@ -126,8 +126,12 @@ void App::fitGraph(ImVec2 canvasSize) {
 void App::deleteSelection() {
     if (selection.empty()) return;
     json names = json::array();
+    if (viewReadOnly()) {
+        status("This is the inside of a locked asset instance: unlock it (Unlock in the breadcrumb bar) before deleting nodes", true);
+        return;
+    }
     for (NodeId id : selection)
-        if (const Node* n = session_.graph().find(id)) names.push_back(n->name);
+        if (const Node* n = viewGraph().find(id)) names.push_back(Session::nodePath(*n));
     if (run("delete_nodes", {{"nodes", names}})) {
         status("Deleted " + std::to_string(names.size()) + " node(s)");
         clearSelection();
@@ -140,7 +144,7 @@ void App::deleteSelection() {
 // the node's ports, so the drag also remembers the node's name and type.
 void App::validateGraphDrag() {
     using Mode = GraphView::Mode;
-    const Graph& g = session_.graph();
+    const Graph& g = viewGraph();
     bool ok = true;
     if (graph_.mode == Mode::LinkFromOutput || graph_.mode == Mode::LinkFromInput) {
         const Node* n = g.find(graph_.linkNode);
@@ -178,9 +182,24 @@ void App::drawNodeGraph() {
         ImGui::End();
         return;
     }
-    Graph& g = session_.graph();
+    if (!viewPath_.empty()) {
+        const ImVec2 bmin = ImGui::GetCursorScreenPos();
+        drawBreadcrumb(bmin, ImVec2(bmin.x + ImGui::GetContentRegionAvail().x, bmin.y));
+    }
+    // Commands run from this panel's input code (connect, display, move, delete, collapse) may rebuild every
+    // node: a failed command restores the project snapshot (Session::mutate), which frees the inner graphs
+    // of containers. Nothing below holds a Graph / Node / Evaluator across a command: refresh() looks the
+    // viewed graph up again by its id path after each one.
+    Graph* gp = &viewGraph();
     validateGraphDrag();
-    Evaluator& ev = session_.evaluator();
+    Evaluator* evp = viewEvaluator();
+    bool readOnly = viewReadOnly();
+    auto refresh = [&]() {
+        validateViewPath();
+        gp = &viewGraph();
+        evp = viewEvaluator();
+        readOnly = viewReadOnly();
+    };
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -233,7 +252,7 @@ void App::drawNodeGraph() {
     bool hoverPinIsInput = false;
     if (hovered) {
         const float pr = std::max(8.0f, kPinR * z + 4.0f);
-        for (const auto& np : g.nodes()) {
+        for (const auto& np : gp->nodes()) {
             const Node& n = *np;
             const ImVec2 p = nodePos(n);
             for (size_t i = 0; i < n.def->inputs.size(); ++i) {
@@ -257,8 +276,8 @@ void App::drawNodeGraph() {
     }
 
     auto tryConnect = [&](NodeId srcId, int out, NodeId dstId, int in, NodeId detachFrom = 0, int detachPort = 0, int detachIndex = -1) {
-        const Node* src = g.find(srcId);
-        const Node* dst = g.find(dstId);
+        const Node* src = gp->find(srcId);
+        const Node* dst = gp->find(dstId);
         if (!src || !dst || out < 0 || out >= (int)src->def->outputs.size() || in < 0 || in >= (int)dst->def->inputs.size()) return;
         const DataType st = src->def->outputs[(size_t)out].type, dt = dst->def->inputs[(size_t)in].type;
         if (st != dt) {
@@ -267,19 +286,24 @@ void App::drawNodeGraph() {
                    true);
             return;
         }
-        if (srcId == dstId || g.dependsOn(srcId, dstId)) {
+        if (readOnly) {
+            status("Cannot connect: this is the inside of a locked asset instance (unlock it first)", true);
+            return;
+        }
+        if (srcId == dstId || gp->dependsOn(srcId, dstId)) {
             status("Cannot connect: " + src->name + " -> " + dst->name + " would create a cycle", true);
             return;
         }
         json ops = json::array();
         if (detachFrom) {
-            const Node* d = g.find(detachFrom);
+            const Node* d = gp->find(detachFrom);
             if (!d) return;
-            ops.push_back({{"op", "disconnect"}, {"to", d->name}, {"to_input", detachPort}, {"index", detachIndex}});
+            ops.push_back({{"op", "disconnect"}, {"to", Session::nodePath(*d)}, {"to_input", detachPort}, {"index", detachIndex}});
         }
-        ops.push_back({{"op", "connect"}, {"from", src->name}, {"from_output", out}, {"to", dst->name}, {"to_input", in}});
+        ops.push_back({{"op", "connect"}, {"from", Session::nodePath(*src)}, {"from_output", out}, {"to", Session::nodePath(*dst)}, {"to_input", in}});
         const std::string done = "Connected " + src->name + " -> " + dst->name; // (src / dst must not be used after run)
         if (run("edit_graph", {{"operations", ops}})) status(done);
+        refresh();
     };
 
     // ---------------------------------------------------------------- input
@@ -299,7 +323,7 @@ void App::drawNodeGraph() {
             graph_.dragStart = mouse;
         } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             graph_.dragStart = mouse;
-            const Node* pinNode = hoverPin >= 0 ? g.find(hoverPinNode) : nullptr;
+            const Node* pinNode = hoverPin >= 0 && !readOnly ? gp->find(hoverPinNode) : nullptr;
             if (pinNode) {
                 graph_.linkNode = hoverPinNode;
                 graph_.linkPort = hoverPin;
@@ -323,13 +347,20 @@ void App::drawNodeGraph() {
                 else if (!selection.count(hoverNode)) select(hoverNode);
                 else primary = hoverNode;
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    if (const Node* n = g.find(hoverNode)) run("update_node", {{"node", n->name}, {"display", true}});
-                } else {
+                    // containers: dive in; other nodes: show in the viewport
+                    // (inside a locked asset instance only the inspection part: going inside)
+                    if (const Node* n = gp->find(hoverNode)) {
+                        if (n->isContainer()) enterContainer(n->id);
+                        else if (readOnly) status("This is the inside of a locked asset instance: its display node cannot change (unlock it first)", true);
+                        else run("update_node", {{"node", Session::nodePath(*n)}, {"display", true}});
+                    }
+                    refresh();
+                } else if (!readOnly) {
                     graph_.mode = Mode::MoveNodes;
                     graph_.moveDelta = ImVec2(0, 0);
                     graph_.moveNames.clear();
                     for (NodeId id : selection)
-                        if (const Node* n = g.find(id)) graph_.moveNames[id] = n->name;
+                        if (const Node* n = gp->find(id)) graph_.moveNames[id] = n->name;
                 }
             } else {
                 graph_.mode = Mode::BoxSelect;
@@ -355,7 +386,7 @@ void App::drawNodeGraph() {
             graph_.contextNode = hoverNode;
             if (!selection.count(hoverNode)) select(hoverNode);
             ImGui::OpenPopup("##node_context");
-        } else {
+        } else if (!readOnly) {
             graph_.addPopupGraphPos = mg;
             graph_.search.clear();
             graph_.searchSel = 0;
@@ -375,13 +406,16 @@ void App::drawNodeGraph() {
             if (std::fabs(d.x) > 0.5f || std::fabs(d.y) > 0.5f) {
                 const std::set<NodeId> ids = selection;
                 edit("Move nodes", [&](Graph& gr) {
+                    Graph* moved = nullptr;
                     for (NodeId id : ids)
-                        if (Node* n = gr.find(id)) {
+                        if (Node* n = gr.findDeep(id)) { // (the nodes of the graph being viewed, at any depth)
                             n->x = std::round(n->x + d.x);
                             n->y = std::round(n->y + d.y);
+                            moved = n->graph;
                         }
-                    gr.touch();
+                    (moved ? *moved : gr).touch();
                 }, {}, false);
+                refresh();
             }
             graph_.moveDelta = ImVec2(0, 0);
         }
@@ -392,7 +426,7 @@ void App::drawNodeGraph() {
         if (m == Mode::LinkFromOutput) {
             if (hoverPin >= 0 && hoverPinIsInput) tryConnect(graph_.linkNode, graph_.linkPort, hoverPinNode, hoverPin);
         } else {
-            const Node* dst = g.find(graph_.linkNode);
+            const Node* dst = gp->find(graph_.linkNode);
             if (hoverPin >= 0 && !hoverPinIsInput && !graph_.detachedSrc) {
                 tryConnect(hoverPinNode, hoverPin, graph_.linkNode, graph_.linkPort);
             } else if (graph_.detachedSrc && dst) {
@@ -404,7 +438,8 @@ void App::drawNodeGraph() {
                 } else if (ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0).x != 0 || std::fabs(mouse.x - graph_.dragStart.x) + std::fabs(mouse.y - graph_.dragStart.y) > 4) {
                     if (graph_.linkPort >= 0 && graph_.linkPort < (int)dst->def->inputs.size()) {
                         const std::string done = "Disconnected " + dst->name + "." + dst->def->inputs[(size_t)graph_.linkPort].name; // (dst must not be used after run)
-                        if (run("disconnect", {{"to", dst->name}, {"to_input", graph_.linkPort}, {"index", graph_.detachedIndex}})) status(done);
+                        if (run("disconnect", {{"to", Session::nodePath(*dst)}, {"to_input", graph_.linkPort}, {"index", graph_.detachedIndex}})) status(done);
+                        refresh();
                     }
                 }
             }
@@ -416,7 +451,7 @@ void App::drawNodeGraph() {
             graph_.mode = Mode::None;
             if (b.x - a.x > 3 || b.y - a.y > 3) {
                 const ImVec2 ga = toGraph(a), gb = toGraph(b);
-                for (const auto& n : g.nodes())
+                for (const auto& n : gp->nodes())
                     if (n->x < gb.x && n->x + kNodeW > ga.x && n->y < gb.y && n->y + nodeHeight(*n) > ga.y) {
                         selection.insert(n->id);
                         primary = n->id;
@@ -431,11 +466,30 @@ void App::drawNodeGraph() {
         // removes its hovered key and owns Delete / Backspace while hovered), otherwise to the focused panel.
         const bool del = (ImGui::IsKeyPressed(ImGuiKey_Delete) && ImGui::TestKeyOwner(ImGuiKey_Delete, ImGuiKeyOwner_NoOwner)) ||
                          (ImGui::IsKeyPressed(ImGuiKey_Backspace) && ImGui::TestKeyOwner(ImGuiKey_Backspace, ImGuiKeyOwner_NoOwner));
-        if (del) deleteSelection();
+        if (del && !selection.empty()) {
+            deleteSelection();
+            refresh();
+        } else if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && selection.empty() && !viewPath_.empty()) {
+            leaveContainer();
+            refresh();
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_U, false) && !io.KeyCtrl && !io.KeyShift && !viewPath_.empty()) {
+            leaveContainer();
+            refresh();
+        }
+        if ((ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) && selection.size() == 1)
+            if (const Node* n = gp->find(*selection.begin()); n && n->isContainer()) {
+                enterContainer(n->id);
+                refresh();
+            }
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_C) && !selection.empty()) {
+            collapseSelection();
+            refresh();
+        }
         if (ImGui::IsKeyPressed(ImGuiKey_F, false) && !io.KeyCtrl) fitGraph(csize);
         if (ImGui::IsKeyPressed(ImGuiKey_A, false) && io.KeyCtrl)
-            for (const auto& n : g.nodes()) selection.insert(n->id);
-        if (ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+            for (const auto& n : gp->nodes()) selection.insert(n->id);
+        if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !readOnly) {
             graph_.addPopupGraphPos = hovered ? mg : graphViewCenter();
             graph_.search.clear();
             graph_.searchSel = 0;
@@ -450,7 +504,7 @@ void App::drawNodeGraph() {
         const float dx = std::max(30.0f * z, std::fabs(b.x - a.x) * 0.5f);
         dl->AddBezierCubic(a, ImVec2(a.x + dx, a.y), ImVec2(b.x - dx, b.y), b, col, w);
     };
-    for (const auto& np : g.nodes()) {
+    for (const auto& np : gp->nodes()) {
         const Node& n = *np;
         const ImVec2 p = nodePos(n);
         for (size_t i = 0; i < n.inputs.size(); ++i) {
@@ -459,7 +513,7 @@ void App::drawNodeGraph() {
                 if (graph_.mode == Mode::LinkFromInput && graph_.linkNode == n.id && graph_.linkPort == (int)i && graph_.detachedSrc == l.node &&
                     graph_.detachedIndex == (int)li)
                     continue; // being dragged
-                const Node* s = g.find(l.node);
+                const Node* s = gp->find(l.node);
                 if (!s || l.output >= (int)s->def->outputs.size()) continue;
                 const ImVec2 sp = nodePos(*s);
                 const ImVec2 a = toScreen(sp.x + kNodeW, sp.y + pinY(l.output)), b = toScreen(p.x, p.y + pinY((int)i));
@@ -471,17 +525,17 @@ void App::drawNodeGraph() {
     // link being dragged
     // (a command run by the input code above may have changed the graph: ports are checked again)
     if (graph_.mode == Mode::LinkFromOutput) {
-        const Node* s = g.find(graph_.linkNode);
+        const Node* s = gp->find(graph_.linkNode);
         if (s && graph_.linkPort >= 0 && graph_.linkPort < (int)s->def->outputs.size()) {
             const ImVec2 sp = nodePos(*s);
             bezier(toScreen(sp.x + kNodeW, sp.y + pinY(graph_.linkPort)), mouse, dataTypeColor(s->def->outputs[(size_t)graph_.linkPort].type), lw);
         }
     } else if (graph_.mode == Mode::LinkFromInput) {
-        const Node* d = g.find(graph_.linkNode);
+        const Node* d = gp->find(graph_.linkNode);
         if (d && graph_.linkPort >= 0 && graph_.linkPort < (int)d->def->inputs.size()) {
             const ImVec2 dp = nodePos(*d);
             const ImVec2 b = toScreen(dp.x, dp.y + pinY(graph_.linkPort));
-            if (const Node* s = g.find(graph_.detachedSrc)) {
+            if (const Node* s = gp->find(graph_.detachedSrc)) {
                 const ImVec2 sp = nodePos(*s);
                 bezier(toScreen(sp.x + kNodeW, sp.y + pinY(graph_.detachedOut)), mouse, dataTypeColor(d->def->inputs[(size_t)graph_.linkPort].type, 0.85f), lw);
             } else {
@@ -499,22 +553,24 @@ void App::drawNodeGraph() {
     auto snap = [](ImVec2 p) { return ImVec2(std::round(p.x), std::round(p.y)); };
     const bool drawText = z > 0.35f;
     NodeId tooltipNode = 0;
-    for (const auto& np : g.nodes()) {
+    for (const auto& np : gp->nodes()) {
         const Node& n = *np;
         const ImVec2 p = nodePos(n);
         const float h = nodeHeight(n);
         const ImVec2 a = toScreen(p.x, p.y), b = toScreen(p.x + kNodeW, p.y + h);
         if (b.x < cmin.x - 50 || a.x > cmax.x + 50 || b.y < cmin.y - 50 || a.y > cmax.y + 50) continue;
-        const NodeStatus* st = ev.status(n.id);
+        const NodeStatus* st = evp ? evp->status(n.id) : nullptr;
         const bool err = st && !st->error.empty();
         const bool warn = st && !st->warnings.empty();
         bool timeDep = false;
         try {
-            timeDep = ev.isTimeDependent(n.id);
+            timeDep = evp && evp->isTimeDependent(n.id);
         } catch (const std::exception&) {
         }
+        const InterfaceRole role = n.def->interfaceRole;
+        const bool container = n.isContainer();
         const bool sel = selection.count(n.id) > 0;
-        const bool disp = g.displayNode == n.id;
+        const bool disp = gp->displayNode == n.id;
         const float alpha = n.bypass ? 0.45f : 1.0f;
         const DataType dt = nodeType(n);
         const ImU32 typeCol = dataTypeColor(dt);
@@ -523,9 +579,25 @@ void App::drawNodeGraph() {
         // display ring
         if (disp) dl->AddRect(ImVec2(a.x - 4 * z, a.y - 4 * z), ImVec2(b.x + 4 * z, b.y + 4 * z), IM_COL32(80, 200, 255, 230), rounding + 3 * z, 0, std::max(1.5f, 2.5f * z));
         // body + header
+        // containers look like a stack of cards (the inner graph behind the node)
+        if (container) {
+            const float o = 4.0f * z;
+            dl->AddRectFilled(ImVec2(a.x + o * 2, a.y - o * 2), ImVec2(b.x + o * 2, b.y - o * 2), withAlpha(IM_COL32(36, 38, 45, 255), alpha), rounding);
+            dl->AddRect(ImVec2(a.x + o * 2, a.y - o * 2), ImVec2(b.x + o * 2, b.y - o * 2), withAlpha(typeCol, 0.35f * alpha), rounding);
+            dl->AddRectFilled(ImVec2(a.x + o, a.y - o), ImVec2(b.x + o, b.y - o), withAlpha(IM_COL32(40, 42, 50, 255), alpha), rounding);
+            dl->AddRect(ImVec2(a.x + o, a.y - o), ImVec2(b.x + o, b.y - o), withAlpha(typeCol, 0.45f * alpha), rounding);
+        }
         dl->AddRectFilled(a, b, withAlpha(IM_COL32(44, 46, 54, 255), alpha), rounding);
         const ImVec2 hb(b.x, a.y + kHeaderH * z);
-        dl->AddRectFilled(a, hb, withAlpha(mix(IM_COL32(44, 46, 54, 255), typeCol, 0.45f), alpha), rounding, ImDrawFlags_RoundCornersTop);
+        // interface nodes (the container's ports) get a striped teal header
+        const ImU32 headerCol = role != InterfaceRole::None ? IM_COL32(28, 120, 118, 255) : mix(IM_COL32(44, 46, 54, 255), typeCol, 0.45f);
+        dl->AddRectFilled(a, hb, withAlpha(headerCol, alpha), rounding, ImDrawFlags_RoundCornersTop);
+        if (role != InterfaceRole::None) {
+            dl->PushClipRect(a, hb, true);
+            for (float x = a.x; x < b.x + kHeaderH * z; x += 10 * z) dl->AddLine(ImVec2(x, hb.y), ImVec2(x - kHeaderH * z, a.y), IM_COL32(255, 255, 255, 22), 3.0f * z);
+            dl->PopClipRect();
+            testRecordText("graph:iface:" + n.name, role == InterfaceRole::Input ? "input" : "output");
+        }
         // bypass hatching
         if (n.bypass) {
             dl->PushClipRect(a, b, true);
@@ -544,7 +616,18 @@ void App::drawNodeGraph() {
             dl->PushClipRect(a, b, true);
             const float tx = a.x + 7 * z;
             dl->AddText(titleFont, titleSize, snap(ImVec2(tx, a.y + (kHeaderH * z - titleSize) * 0.5f)), withAlpha(IM_COL32(240, 242, 247, 255), alpha), n.name.c_str());
-            dl->AddText(smallFont, smallSize, snap(ImVec2(tx, a.y + kHeaderH * z + 1 * z)), withAlpha(IM_COL32(150, 155, 168, 255), alpha), n.def->name.c_str());
+            std::string typeLine = n.def->name;
+            if (container) {
+                typeLine += "  [" + std::to_string(n.sub->nodes().size()) + " nodes";
+                if (!n.asset.empty()) typeLine += n.locked ? ", locked" : ", unlocked";
+                typeLine += "]";
+                testRecordText("graph:container:" + n.name, std::to_string(n.sub->nodes().size()) + " nodes");
+            } else if (role == InterfaceRole::Input) {
+                typeLine = "port in  ·  " + typeLine;
+            } else if (role == InterfaceRole::Output) {
+                typeLine = "port out  ·  " + typeLine;
+            }
+            dl->AddText(smallFont, smallSize, snap(ImVec2(tx, a.y + kHeaderH * z + 1 * z)), withAlpha(IM_COL32(150, 155, 168, 255), alpha), typeLine.c_str());
             if (z > 0.75f) {
                 for (size_t i = 0; i < n.def->inputs.size(); ++i) {
                     const std::string lbl = n.def->inputs[i].name + (n.def->inputs[i].multi ? "*" : "") + (n.def->inputs[i].optional ? "?" : "");
@@ -602,8 +685,13 @@ void App::drawNodeGraph() {
         dl->AddRect(a, b, IM_COL32(90, 150, 255, 200));
     }
 
+    if (readOnly) {
+        const char* ro = "LOCKED ASSET INSTANCE: read-only (Unlock in the bar above to edit)";
+        dl->AddText(ImVec2(cmin.x + 10, cmin.y + 8), ImGui::ColorConvertFloat4ToU32(kColWarning), ro);
+        dl->AddRect(cmin, cmax, ImGui::ColorConvertFloat4ToU32(ImVec4(kColWarning.x, kColWarning.y, kColWarning.z, 0.6f)), 0, 0, 3.0f);
+    }
     // empty-graph hint
-    if (g.nodes().empty()) {
+    if (gp->nodes().empty()) {
         const char* hint = "Empty graph. Press Tab or right-click to add a node, or pick a recipe from the Recipes menu.";
         const ImVec2 ts = ImGui::CalcTextSize(hint);
         dl->AddText(ImVec2(cmin.x + (csize.x - ts.x) * 0.5f, cmin.y + (csize.y - ts.y) * 0.5f), IM_COL32(140, 144, 156, 255), hint);
@@ -612,11 +700,14 @@ void App::drawNodeGraph() {
     {
         float lx = cmin.x + 10;
         const float ly = cmax.y - ImGui::GetTextLineHeight() - 8;
-        for (DataType t : {DataType::Geometry, DataType::Image, DataType::Volume}) {
+        std::string legend;
+        for (DataType t : kDataTypes) {
             dl->AddCircleFilled(ImVec2(lx + 4, ly + ImGui::GetTextLineHeight() * 0.5f), 4, dataTypeColor(t));
             dl->AddText(ImVec2(lx + 12, ly), IM_COL32(150, 154, 166, 255), dataTypeName(t));
             lx += 22 + ImGui::CalcTextSize(dataTypeName(t)).x;
+            legend += std::string(legend.empty() ? "" : " ") + dataTypeName(t);
         }
+        testRecordText("graph:legend", legend);
         char zbuf[32];
         std::snprintf(zbuf, sizeof(zbuf), "%d%%", (int)std::lround(z * 100));
         dl->AddText(ImVec2(lx + 6, ly), IM_COL32(110, 114, 126, 255), zbuf);
@@ -625,14 +716,14 @@ void App::drawNodeGraph() {
 
     // tooltips
     if (hoverPin >= 0 && graph_.mode == Mode::None) {
-        if (const Node* n = g.find(hoverPinNode)) {
+        if (const Node* n = gp->find(hoverPinNode)) {
             const PortDef& pd = hoverPinIsInput ? n->def->inputs[(size_t)hoverPin] : n->def->outputs[(size_t)hoverPin];
             ImGui::SetTooltip("%s %s '%s' (%s%s%s)%s%s", hoverPinIsInput ? "input" : "output", n->name.c_str(), pd.name.c_str(), dataTypeName(pd.type), pd.multi ? ", many" : "",
                               pd.optional ? ", optional" : "", pd.help.empty() ? "" : "\n", pd.help.c_str());
         }
     } else if (tooltipNode && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        const Node* n = g.find(tooltipNode);
-        const NodeStatus* st = ev.status(tooltipNode);
+        const Node* n = gp->find(tooltipNode);
+        const NodeStatus* st = evp ? evp->status(tooltipNode) : nullptr;
         if (n && st && (!st->error.empty() || !st->warnings.empty())) {
             ImGui::BeginTooltip();
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
@@ -646,7 +737,7 @@ void App::drawNodeGraph() {
             ImGui::Text("%s  (%s)", n->name.c_str(), n->def->label.c_str());
             ImGui::TextDisabled("%s", n->def->description.c_str());
             if (!n->comment.empty()) ImGui::Text("Comment: %s", n->comment.c_str());
-            ImGui::TextDisabled("Double-click: display in the viewport");
+            ImGui::TextDisabled(n->isContainer() ? "Double-click or Enter: go inside" : "Double-click: display in the viewport");
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
@@ -658,7 +749,7 @@ void App::drawNodeGraph() {
 }
 
 void App::graphNodeContextMenu() {
-    Graph& g = session_.graph();
+    Graph& g = viewGraph();
     if (!ImGui::BeginPopup("##node_context")) return;
     const Node* n = g.find(graph_.contextNode);
     if (!n) {
@@ -669,23 +760,35 @@ void App::graphNodeContextMenu() {
     // The chosen item runs after the menu is drawn: a failed command rebuilds the nodes (App::edit), so
     // `n` must not be used after one.
     const NodeId id = n->id;
-    const std::string name = n->name;
+    const std::string name = Session::nodePath(*n);
+    const std::string shortName = n->name;
+    const bool container = n->isContainer();
+    const bool readOnly = viewReadOnly();
     json update;
     bool remove = false;
+    enum class Act { None, Enter, Collapse, Expand, SaveAsset, Unlock } act = Act::None;
     ImGui::TextDisabled("%s  (%s)", n->name.c_str(), n->def->name.c_str());
     ImGui::Separator();
     if (ImGui::MenuItem("Display", nullptr, g.displayNode == id)) update = {{"node", name}, {"display", true}};
     testRecord("ctx:Display");
     if (ImGui::MenuItem("Bypass", nullptr, n->bypass)) update = {{"node", name}, {"bypass", !n->bypass}};
     testRecord("ctx:Bypass");
+    if (container) {
+        if (recMenuItem("ctx:Enter", "Go inside", "Enter")) act = Act::Enter;
+        if (recMenuItem("ctx:Expand", "Expand subnet", nullptr, false, !readOnly)) act = Act::Expand;
+        if (recMenuItem("ctx:SaveAsset", "Save as Asset...", nullptr, false, !readOnly)) act = Act::SaveAsset;
+        if (n->locked && recMenuItem("ctx:Unlock", "Unlock asset instance", nullptr, false, !readOnly)) act = Act::Unlock;
+    }
+    if (recMenuItem("ctx:Collapse", selection.size() > 1 ? "Collapse selection into subnet" : "Collapse into subnet", "Ctrl+Shift+C", false, !readOnly)) act = Act::Collapse;
+    ImGui::Separator();
     if (ImGui::BeginMenu("Rename")) {
         if (graph_.renaming != id) {
             graph_.renaming = id;
-            graph_.renameBuf = name;
+            graph_.renameBuf = shortName;
             ImGui::SetKeyboardFocusHere();
         }
         if (ImGui::InputText("##rename", &graph_.renameBuf, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
-            if (graph_.renameBuf != name) update = {{"node", name}, {"name", graph_.renameBuf}};
+            if (graph_.renameBuf != shortName) update = {{"node", name}, {"name", graph_.renameBuf}};
             graph_.renaming = 0;
             ImGui::CloseCurrentPopup();
         }
@@ -695,12 +798,20 @@ void App::graphNodeContextMenu() {
         graph_.renaming = 0;
     }
     if (ImGui::MenuItem("Copy name")) {
-        ImGui::SetClipboardText(name.c_str());
-        status("Copied '" + name + "'");
+        ImGui::SetClipboardText(shortName.c_str());
+        status("Copied '" + shortName + "'");
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("Delete", "Del")) remove = true;
+    if (ImGui::MenuItem("Delete", "Del", false, !readOnly)) remove = true;
     ImGui::EndPopup();
+    switch (act) {
+        case Act::Enter: enterContainer(id); return;
+        case Act::Collapse: collapseSelection(); return;
+        case Act::Expand: expandContainer(id); return;
+        case Act::SaveAsset: openSaveAsset(id); return;
+        case Act::Unlock: unlockAsset(id); return;
+        case Act::None: break;
+    }
     if (!update.is_null()) run("update_node", update);
     if (remove) {
         if (!selection.count(id)) select(id);
@@ -711,9 +822,10 @@ void App::graphNodeContextMenu() {
 void App::graphAddNodePopup() {
     ImGui::SetNextWindowSizeConstraints(ImVec2(320, 0), ImVec2(460, 520));
     if (!ImGui::BeginPopup("##add_node")) return;
-    Graph& g = session_.graph();
+    Graph& g = viewGraph();
     auto create = [&](const NodeTypeDef* d) {
         json args = {{"type", d->name}, {"position", json::array({std::round(graph_.addPopupGraphPos.x), std::round(graph_.addPopupGraphPos.y)})}};
+        if (const std::string parent = viewParentPath(); !parent.empty()) args["parent"] = parent;
         // Houdini-style: wire the single selected node into the new node's first matching input.
         if (selection.size() == 1 && !d->inputs.empty()) {
             const Node* src = g.find(*selection.begin());
@@ -721,7 +833,7 @@ void App::graphAddNodePopup() {
         }
         CommandResult r;
         if (run("create_node", args, &r)) {
-            if (const Node* n = g.findByName(r.data.value("name", ""))) {
+            if (const Node* n = viewGraph().findByName(r.data.value("name", ""))) { // (`g` is not used after a command)
                 select(n->id);
                 status("Created " + n->name);
             }

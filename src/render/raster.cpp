@@ -905,7 +905,7 @@ BBox geometryRenderBounds(const Geometry& geo, bool sprites) {
     return b;
 }
 
-std::shared_ptr<Image> renderGeometry(const Geometry& geo, const GeoRenderOptions& opt) {
+std::shared_ptr<Image> renderGeometryCpu(const Geometry& geo, const GeoRenderOptions& opt) {
     GeoRenderer r(geo, opt);
     return r.run();
 }

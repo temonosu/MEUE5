@@ -7,13 +7,14 @@
 
 namespace vfx {
 
-enum class DataType : uint8_t { None = 0, Geometry, Image, Volume };
+enum class DataType : uint8_t { None = 0, Geometry, Image, Volume, Scene };
 
 inline const char* dataTypeName(DataType t) {
     switch (t) {
         case DataType::Geometry: return "geometry";
         case DataType::Image: return "image";
         case DataType::Volume: return "volume";
+        case DataType::Scene: return "scene";
         default: return "none";
     }
 }

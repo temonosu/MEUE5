@@ -1,11 +1,14 @@
-// Software renderer used for previews (GUI viewport, MCP render_preview), render nodes (img.render,
-// img.rendervolume) and baking (six-way lighting, sprite flipbooks). Pure CPU, deterministic, no GPU.
-// Contract: docs/spec/09-render-preview.md. This header is the stable API consumed by src/session
-// and src/app; implementations live in src/render/*.cpp.
+// Renderer used for previews (GUI viewport, MCP render_preview), render nodes (img.render,
+// img.rendervolume, img.renderscene) and baking (six-way lighting, sprite flipbooks).
+// Two backends draw the same pictures: the CPU software renderer (always available, deterministic,
+// the reference) and the GPU renderer in src/gpu (optional, see "Backend selection" below).
+// Contract: docs/spec/09-render-preview.md, 18-gpu-renderer.md, 19-effect-preview.md. This header is
+// the stable API consumed by src/session and src/app; implementations live in src/render/*.cpp.
 #pragma once
 #include "core/geometry.h"
 #include "core/image.h"
 #include "core/ramp.h"
+#include "core/scene.h"
 #include "core/volume.h"
 
 #include <memory>
@@ -101,6 +104,32 @@ struct VolumeRenderOptions {
     const Ramp* emissionRamp = nullptr;  // colour by temperature; null = built-in black-body-like ramp
     float emissionScale = 1.0f;
     Vec4 background{0, 0, 0, 0};
+
+    // --- Quality options (docs/spec/09-render-preview.md §3, REQ-RENDER-030..038). Every default is
+    // off / neutral: with the defaults the output is bit-identical to the renderer without them.
+    float multiScatter = 0.0f;          // 0..1: multiple-scattering approximation (softer octaves of light)
+    float anisotropy = 0.0f;            // Henyey-Greenstein g in [-0.95, 0.95] (> 0: forward scattering, bright when back-lit)
+    bool blackbody = false;             // emission colour from black-body radiation instead of emissionRamp
+    float blackbodyKelvin = 1500.0f;    // Kelvin at temperature 1 (temperature scale)
+    float blackbodyIntensity = 1.0f;    // emission = chroma(K) * intensity * temperature^4
+    float fireLight = 0.0f;             // emission lighting nearby smoke (strength; 0 = off)
+    float fireLightRadius = 0.3f;       // metres: reach of the emitted light
+    Vec3 light2Dir{0.7f, 0.2f, 0.6f};   // second (rim / fill) light, travel direction (Beauty)
+    Vec3 light2Color{0, 0, 0};          // 0 = off
+    bool skyAmbient = false;            // ambient = sky (`ambient`, from above) + ground (`groundColor`, from below), occluded
+    Vec3 groundColor{0.06f, 0.05f, 0.045f};
+    float ambientOcclusion = 1.0f;      // extinction multiplier of the sky / ground occlusion (0 = no occlusion)
+    bool jitter = false;                // deterministic per-pixel ray start offsets (turns banding into fine noise)
+    uint32_t jitterSeed = 0;
+    bool adaptive = false;              // subdivide steps whose opacity exceeds adaptiveThreshold
+    float adaptiveThreshold = 0.02f;
+    int adaptiveRefine = 4;             // sub-steps of a refined step (2..16)
+    float detailAmount = 0.0f;          // 0..0.95: render-time noise erosion of the density (0 = off)
+    float detailScale = 0.1f;           // metres: size of the first noise octave
+    int detailOctaves = 3;              // 1..6
+    Vec3 detailOffset{0, 0, 0};         // noise-space offset (set to the volume's motion to keep the pattern on it)
+    Vec3 shadowTint{1, 1, 1};           // per-channel light transmittance Ts^(1 / tint) (1 = neutral)
+    Vec3 albedoDense{1, 1, 1};          // albedo multiplier reached at density >= 1 (1 = neutral)
 };
 
 // Ray-marches a scalar density volume (single scattering with shadow rays). Output is linear RGBA with
@@ -133,5 +162,75 @@ int textWidth(std::string_view text, int scale = 1);
 // Bounds used by renderGeometry's auto framing: finite point positions, loose points expanded by their
 // sprite radius (pscale, default 0.05) when `sprites` is true. Invalid (empty) when nothing is drawable.
 BBox geometryRenderBounds(const Geometry& geo, bool sprites);
+
+// ---------------------------------------------------------------- scenes (complete effects)
+// Filled by the CPU scene renderer when SceneRenderOptions::stats is set (fx additions).
+struct SceneRenderStats {
+    double setupMs = 0, opaqueMs = 0, translucentMs = 0, postMs = 0, totalMs = 0;
+    size_t primitives = 0, sprites = 0, fragments = 0; // screen triangles, sprite quads, shaded translucent fragments
+};
+struct SceneRenderOptions {
+    int width = 512, height = 512;
+    Camera camera;
+    bool autoFrame = true;   // frame the scene bounds (keeps yaw / pitch / fov / projection)
+    int supersample = 1;     // 1 or 2
+    bool applyPost = true;   // exposure, bloom and tone mapping from Scene::post
+    bool showGrid = false;   // viewport helper: 1 m ground grid and axes
+    bool overrideBackground = false; // true: `background` replaces the scene's environment background
+    Vec4 background{0, 0, 0, 0};
+    // --- fx additions (docs/spec/19-effect-preview.md)
+    bool useSceneCamera = true;        // autoFrame && Scene::camera.valid: use the scene's camera instead of framing
+    SceneRenderStats* stats = nullptr; // optional: receives timings (CPU renderer)
+    float exposure = 0.0f;             // viewer exposure in stops, applied before bloom / tone mapping (always, also without applyPost), added to Scene::post.exposure
+};
+// Draws every item of the scene with its material. Output is linear RGBA with straight alpha; with
+// applyPost the RGB is display-referred (tone mapped) but still linear-encoded.
+std::shared_ptr<Image> renderScene(const Scene& scene, const SceneRenderOptions& opt);
+// Bounds used by renderScene's auto framing. Invalid (empty) when nothing is drawable.
+BBox sceneRenderBounds(const Scene& scene);
+
+// ---------------------------------------------------------------- backend selection
+// renderGeometry / renderVolume / renderScene draw with the selected backend. The preference is
+// process-wide; the default is Cpu so that library users and tests are deterministic. Applications
+// set it from --renderer / VFXTOOL_RENDERER / the set_renderer command.
+enum class RenderBackend : uint8_t {
+    Cpu = 0, // software renderer
+    Gpu,     // GPU renderer; falls back to Cpu (see renderFallbackReason) when it is unavailable
+    Auto,    // Gpu when available, otherwise Cpu
+};
+bool parseRenderBackend(std::string_view s, RenderBackend& out); // "cpu" "gpu" "auto"
+const char* renderBackendName(RenderBackend b);
+void setRenderBackend(RenderBackend b);
+RenderBackend renderBackend();       // the preference
+RenderBackend activeRenderBackend(); // Cpu or Gpu: what a render call made now would use
+
+struct GpuInfo {
+    bool available = false;
+    std::string device;  // e.g. "Apple M2 Max"
+    std::string api;     // e.g. "OpenGL 4.1 Metal"
+    std::string reason;  // why it is unavailable (empty when available)
+};
+GpuInfo gpuInfo(); // probes the GPU on first use (creates the off-screen context)
+// Why the most recent render call that asked for the GPU used the CPU instead ("" when it did not).
+std::string renderFallbackReason();
+
+// Interface the GPU module implements and registers at start-up (a static initialiser in src/gpu).
+// Each render method returns nullptr when it cannot draw the request; the caller then uses the CPU
+// renderer. Implementations must be callable from any thread (one call at a time) and must leave the
+// caller's own graphics context current when they return.
+class GpuRenderer {
+public:
+    virtual ~GpuRenderer() = default;
+    virtual GpuInfo info() = 0;
+    virtual std::shared_ptr<Image> renderGeometry(const Geometry& geo, const GeoRenderOptions& opt) = 0;
+    virtual std::shared_ptr<Image> renderVolume(const Volume& density, const VolumeRenderOptions& opt) = 0;
+    virtual std::shared_ptr<Image> renderScene(const Scene& scene, const SceneRenderOptions& opt) = 0;
+};
+void registerGpuRenderer(GpuRenderer* renderer); // the pointer must outlive the process' render calls
+
+// The CPU reference implementations (what the dispatching functions call for RenderBackend::Cpu).
+std::shared_ptr<Image> renderGeometryCpu(const Geometry& geo, const GeoRenderOptions& opt);
+std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRenderOptions& opt);
+std::shared_ptr<Image> renderSceneCpu(const Scene& scene, const SceneRenderOptions& opt);
 
 } // namespace vfx

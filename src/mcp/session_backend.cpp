@@ -71,6 +71,18 @@ bool SessionMcpBackend::readResource(const std::string& uri, std::string& text, 
     if (uri == "vfxtool://node-types") {
         json types = json::array();
         for (const NodeTypeDef* d : NodeRegistry::instance().all()) types.push_back(d->toJson());
+        // Assets are node types too (asset.<name>); they come from the asset library, not the registry.
+        try {
+            const json listed = session_->execute("list_node_types", {{"category", "asset"}}, "mcp").data;
+            json names = json::array();
+            for (const json& t : listed["types"]) names.push_back(t["type"]);
+            if (!names.empty()) {
+                json described = session_->execute("describe_node_type", {{"types", std::move(names)}}, "mcp").data;
+                for (json& t : described["types"]) types.push_back(std::move(t));
+            }
+        } catch (const std::exception&) {
+            // the catalogue of built-in types is still useful without them
+        }
         text = json({{"types", std::move(types)}}).dump();
         mimeType = "application/json";
         return true;

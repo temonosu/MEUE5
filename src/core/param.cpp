@@ -3,6 +3,7 @@
 #include "core/hash.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -97,6 +98,10 @@ ParamDef File(std::string name, std::string def) { ParamDef d = make(std::move(n
 } // namespace P
 
 void ParamValue::hash(const ParamDef& def, Hasher& h) const {
+    if (!link.empty()) {
+        h.i32(2).str(link);
+        return;
+    }
     int n = def.components();
     for (int c = 0; c < n; ++c) {
         if (expr[c].empty()) h.i32(0).f64(v[c]);
@@ -108,6 +113,8 @@ void ParamValue::hash(const ParamDef& def, Hasher& h) const {
     }
 }
 
+void paramValueFromJson(const ParamDef& def, const json& j, ParamValue& out); // the value forms, without links
+
 ParamValue paramDefault(const ParamDef& def) {
     ParamValue v;
     for (int c = 0; c < 4; ++c) v.v[c] = def.def[c];
@@ -118,6 +125,7 @@ ParamValue paramDefault(const ParamDef& def) {
 }
 
 json paramToJson(const ParamDef& def, const ParamValue& v) {
+    if (!v.link.empty()) return json{{"link", v.link}};
     auto comp = [&](int c) -> json {
         if (!v.expr[c].empty()) return json{{"expr", v.expr[c]}};
         if (def.type == ParamType::Int) return (int64_t)std::llround(v.v[c]);
@@ -176,6 +184,124 @@ void setComponent(const ParamDef& def, const json& j, ParamValue& out, int c) {
 } // namespace
 
 void paramFromJson(const ParamDef& def, const json& j, ParamValue& out) {
+    if (j.is_object() && j.contains("link")) {
+        if (!j["link"].is_string() || j.size() != 1) throw std::runtime_error("parameter '" + def.name + "': a link is written {\"link\": \"../name\"}");
+        const std::string l = j["link"].get<std::string>();
+        std::string_view rest = l;
+        int levels = 0;
+        while (rest.rfind("../", 0) == 0) {
+            rest.remove_prefix(3);
+            ++levels;
+        }
+        if (levels == 0 || !validIdentifier(rest))
+            throw std::runtime_error("parameter '" + def.name + "': link \"" + l + "\" must be \"../name\" (a parameter of the enclosing subnet; \"../../name\" for the one around it)");
+        out.link = l;
+        return;
+    }
+    ParamValue keep = out; // a failed assignment must not drop an existing link
+    out.link.clear();
+    try {
+        paramValueFromJson(def, j, out);
+    } catch (...) {
+        out = std::move(keep);
+        throw;
+    }
+}
+
+bool validIdentifier(std::string_view n) {
+    if (n.empty() || !(std::isalpha((unsigned char)n[0]) || n[0] == '_')) return false;
+    for (char c : n)
+        if (!(std::isalnum((unsigned char)c) || c == '_')) return false;
+    return true;
+}
+
+ParamDef paramDefFromJson(const json& j) {
+    if (!j.is_object()) throw std::runtime_error("a parameter definition is an object {\"name\", \"type\", ...}");
+    if (!j.contains("name") || !j["name"].is_string()) throw std::runtime_error("a parameter definition needs a \"name\" string");
+    const std::string name = j["name"].get<std::string>();
+    if (!validIdentifier(name) || name.size() > 64)
+        throw std::runtime_error("invalid parameter name '" + name + "' (use letters, digits and '_', not starting with a digit, at most 64 characters)");
+    if (!j.contains("type") || !j["type"].is_string()) throw std::runtime_error("parameter '" + name + "' needs a \"type\"");
+    const std::string type = j["type"].get<std::string>();
+    ParamDef d;
+    bool known = false;
+    for (int t = 0; t <= (int)ParamType::File; ++t)
+        if (type == paramTypeName((ParamType)t)) {
+            known = true;
+            switch ((ParamType)t) {
+                case ParamType::Float: d = P::Float(name); break;
+                case ParamType::Int: d = P::Int(name); break;
+                case ParamType::Bool: d = P::Bool(name); break;
+                case ParamType::Vec2: d = P::Vec2(name); break;
+                case ParamType::Vec3: d = P::Vec3(name); break;
+                case ParamType::Vec4: d = P::Vec4(name); break;
+                case ParamType::Color: d = P::Color(name); break;
+                case ParamType::String: d = P::String(name); break;
+                case ParamType::Menu: d = P::Menu(name, {}); break;
+                case ParamType::Ramp: d = P::Ramp(name); break;
+                case ParamType::ColorRamp: d = P::ColorRamp(name); break;
+                case ParamType::Code: d = P::Code(name); break;
+                default: d = P::File(name); break;
+            }
+        }
+    if (!known)
+        throw std::runtime_error("parameter '" + name + "': unknown type '" + type +
+                                 "' (float, int, bool, vec2, vec3, vec4, color, string, menu, ramp, color_ramp, code, file)");
+    auto str = [&](const char* key, std::string& out) {
+        if (!j.contains(key)) return;
+        if (!j[key].is_string()) throw std::runtime_error("parameter '" + name + "': \"" + key + "\" must be a string");
+        out = j[key].get<std::string>();
+    };
+    str("label", d.label);
+    str("help", d.help);
+    str("visible_when", d.visibleWhen);
+    auto num = [&](const char* key, double& out) {
+        if (!j.contains(key)) return false;
+        if (!j[key].is_number() || !std::isfinite(j[key].get<double>())) throw std::runtime_error("parameter '" + name + "': \"" + key + "\" must be a finite number");
+        out = j[key].get<double>();
+        return true;
+    };
+    num("min", d.min);
+    num("max", d.max);
+    if (d.max < d.min) throw std::runtime_error("parameter '" + name + "': max is smaller than min");
+    auto flag = [&](const char* key, bool& out) {
+        if (!j.contains(key)) return;
+        if (!j[key].is_boolean()) throw std::runtime_error("parameter '" + name + "': \"" + key + "\" must be true or false");
+        out = j[key].get<bool>();
+    };
+    flag("hard_min", d.hardMin);
+    flag("hard_max", d.hardMax);
+    if (d.type == ParamType::Menu) {
+        if (!j.contains("items") || !j["items"].is_array() || j["items"].empty())
+            throw std::runtime_error("menu parameter '" + name + "' needs \"items\": a non-empty array of item names");
+        for (const auto& it : j["items"]) {
+            if (!it.is_string() || it.get<std::string>().empty()) throw std::runtime_error("menu parameter '" + name + "': items must be non-empty strings");
+            const std::string item = it.get<std::string>();
+            for (const auto& have : d.menu)
+                if (have == item) throw std::runtime_error("menu parameter '" + name + "': duplicate item '" + item + "'");
+            d.menu.push_back(item);
+        }
+        if (d.menu.size() > 256) throw std::runtime_error("menu parameter '" + name + "': at most 256 items");
+        d.defString = d.menu[0];
+    }
+    if (j.contains("default")) {
+        ParamValue v = paramDefault(d);
+        paramFromJson(d, j["default"], v);
+        if (!v.link.empty()) throw std::runtime_error("parameter '" + name + "': the default cannot be a link");
+        for (int c = 0; c < 4; ++c) d.def[c] = v.v[c];
+        d.defString = v.s;
+        d.defRamp = v.ramp;
+        d.defExpr.clear();
+        if (v.hasExpr()) {
+            if (d.components() != 1) throw std::runtime_error("parameter '" + name + "': only single-component parameters can have a default expression");
+            d.defExpr = v.expr[0];
+        }
+    }
+    return d;
+}
+
+namespace {
+void paramValueFromJsonImpl(const ParamDef& def, const json& j, ParamValue& out) {
     switch (def.type) {
         case ParamType::Float:
         case ParamType::Int:
@@ -232,14 +358,17 @@ void paramFromJson(const ParamDef& def, const json& j, ParamValue& out) {
             break;
     }
 }
+} // namespace
 
-json paramDefToJson(const ParamDef& def) {
+void paramValueFromJson(const ParamDef& def, const json& j, ParamValue& out) { paramValueFromJsonImpl(def, j, out); }
+
+json paramDefToJson(const ParamDef& def, bool full) {
     json j;
     j["name"] = def.name;
     j["label"] = def.label;
     j["type"] = paramTypeName(def.type);
     j["default"] = paramToJson(def, paramDefault(def));
-    if (def.type == ParamType::Float || def.type == ParamType::Int) {
+    if (def.type == ParamType::Float || def.type == ParamType::Int || (full && def.components() > 1)) {
         j["min"] = def.min;
         j["max"] = def.max;
         if (def.hardMin) j["hard_min"] = true;

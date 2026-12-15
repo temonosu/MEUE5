@@ -6,6 +6,7 @@
 #include "core/image.h"
 #include "core/json.h"
 #include "core/param.h"
+#include "core/scene.h"
 #include "core/volume.h"
 
 #include <functional>
@@ -35,6 +36,8 @@ inline PortDef volumeIn(std::string name = "volume", bool optional = false) { re
 inline PortDef geoOut(std::string name = "geometry") { return {std::move(name), DataType::Geometry, false, false, {}}; }
 inline PortDef imageOut(std::string name = "image") { return {std::move(name), DataType::Image, false, false, {}}; }
 inline PortDef volumeOut(std::string name = "volume") { return {std::move(name), DataType::Volume, false, false, {}}; }
+inline PortDef sceneIn(std::string name = "scene", bool optional = false) { return {std::move(name), DataType::Scene, optional, false, {}}; }
+inline PortDef sceneOut(std::string name = "scene") { return {std::move(name), DataType::Scene, false, false, {}}; }
 
 // How a node's output depends on the current frame.
 enum class TimeBehavior : uint8_t {
@@ -57,6 +60,30 @@ struct ExportSink {
     void add(std::string path, std::string kind, json meta = json::object()) { files.push_back({std::move(path), std::move(kind), std::move(meta)}); }
 };
 
+// Container nodes own an inner graph (docs/spec/16-subnets-assets-loops.md).
+enum class ContainerKind : uint8_t {
+    None = 0,
+    Subnet, // the inner graph is evaluated once per cook
+    Loop,   // the inner graph is evaluated once per iteration ($ITER / $NUMITER / $VALUE are defined inside)
+};
+// Interface nodes live inside a container and become one of its ports.
+enum class InterfaceRole : uint8_t { None = 0, Input, Output };
+// What an inner input node of a loop yields.
+enum class LoopInputMode : uint8_t {
+    Plain = 0, // the outer connection, every iteration
+    Piece,     // the current piece (for-each)
+    Feedback,  // the outer connection on iteration 0, then the paired output of the previous iteration
+};
+// How a loop container wires its ports. Computed from the container's structure only (interface nodes
+// and menu parameters), so the evaluator can analyse the inner graph before anything cooks.
+struct LoopPlan {
+    std::vector<LoopInputMode> modes; // one per container input port
+    std::vector<int> feedbackOutput;  // per input port: the output port that feeds it back, or -1
+    std::vector<int> feedbackInput;   // per output port: the input port it feeds, or -1
+    int piecePort = -1;               // input port that receives the pieces, or -1
+    std::string error;                // configuration problem; the loop reports it when it cooks
+};
+
 struct NodeTypeDef {
     std::string name;        // unique id, "<category>.<name>", e.g. "geo.sphere"
     std::string label;       // UI name
@@ -68,6 +95,20 @@ struct NodeTypeDef {
     std::function<void(CookContext&)> cook;
     // Export nodes ("out.*") additionally implement this; it writes files and records them in the sink.
     std::function<void(CookContext&, ExportSink&)> exportFn;
+    // Optional per-instance time dependence: when set and it returns true for a node, that node is time
+    // dependent whatever `time` says (e.g. a file reader whose file is animated). It is called while the
+    // graph is analysed (once per graph revision per node), so it must be cheap, must not cook anything
+    // and must depend only on the node's stored parameters and on state it caches itself. Exceptions
+    // count as false.
+    std::function<bool(const Node&)> timeDependent;
+    // Containers and interface nodes (docs/spec/16-subnets-assets-loops.md). A container node gets an
+    // inner graph and a per-instance copy of this definition whose ports come from the interface nodes
+    // inside and whose parameters are these plus the promoted ones.
+    ContainerKind container = ContainerKind::None;
+    InterfaceRole interfaceRole = InterfaceRole::None;
+    // Loop containers: port wiring for a node. `param(name)` returns the node's stored parameter with
+    // links to outer containers already followed.
+    std::function<LoopPlan(const Node&, const std::function<const ParamValue&(std::string_view)>& param)> loopPlan;
 
     const ParamDef* findParam(std::string_view n) const;
     int paramIndex(std::string_view n) const;
@@ -123,9 +164,13 @@ public:
     const Ramp& ramp(std::string_view n) const { return params_.ramp(n); }
     // Parameters evaluated at another frame (simulation steps sampling animated parameters).
     EvalParams paramsAt(double frame) const;
-    // Value of an expression uniform for this cook: "F", "T", project globals, or "ch:<param>" for this
-    // node's own parameters. Throws ExprError for unknown names. Used by wrangle hosts.
+    // Value of an expression uniform for this cook: "F", "T", project globals, loop variables, "ch:<param>"
+    // for this node's own parameters or "ch:../<param>" for a parameter of the enclosing container.
+    // Throws ExprError for unknown names. Used by wrangle hosts.
     Vec4 exprUniform(const std::string& name) const;
+    // Components of the channel `name` as ch() sees it: one of this node's numeric parameters, or
+    // "../name" (optionally "../name.x") on an enclosing container. 0 when there is no such channel.
+    int channelDim(std::string_view name) const;
 
     // --- inputs. `port` is the input index. Unconnected optional ports return nullptr; unconnected
     // required ports and type mismatches throw CookError.
@@ -136,9 +181,11 @@ public:
     GeometryPtr geo(int port, int index = 0) { return geoAt(port, frame_, index); }
     ImagePtr image(int port, int index = 0) { return imageAt(port, frame_, index); }
     VolumePtr volume(int port, int index = 0) { return volumeAt(port, frame_, index); }
+    ScenePtr scene(int port, int index = 0) { return sceneAt(port, frame_, index); }
     GeometryPtr geoAt(int port, double frame, int index = 0);
     ImagePtr imageAt(int port, double frame, int index = 0);
     VolumePtr volumeAt(int port, double frame, int index = 0);
+    ScenePtr sceneAt(int port, double frame, int index = 0);
     // True when the given input changes with time (lets nodes skip per-frame work for static inputs).
     bool inputTimeDependent(int port, int index = 0) const;
 
@@ -158,8 +205,25 @@ public:
     // Hash of this node's type, parameters and entire upstream graph (frame-independent). Simulations
     // compare it to detect that cached state is stale.
     uint64_t signature() const { return signature_; }
-    // Per-node persistent slot that survives between cooks (simulation caches).
+    // Per-node persistent slot that survives between cooks (simulation caches). Fails for a node whose
+    // value differs between the iterations of an enclosing loop (there is one slot per node).
     std::shared_ptr<void>& state();
+
+    // --- containers (valid while cooking a node that owns an inner graph)
+    // Cooks the inner output node behind output port `output` in this node's context.
+    DataPtr cookInner(int output) { return cookInner(output, frame_); }
+    DataPtr cookInner(int output, double frame);
+    // Loop containers, once per iteration and in this order: setCarried() for every piece / feedback
+    // input, then beginIteration(), then cookInner() for the outputs that are needed.
+    // setCarried: the value an inner piece / feedback input node yields in the iteration about to start.
+    void setCarried(int inputPort, DataPtr data);
+    // beginIteration: starts iteration `index` of `count`. Sets $ITER / $NUMITER / $VALUE for the inner
+    // graph and the cache keys of everything that depends on the iteration. Fails when cancelled.
+    void beginIteration(int index, int count, double value);
+    // Loop containers: the port wiring (fails with the plan's error when the loop is misconfigured).
+    const LoopPlan& loopPlan() const;
+    // --- interface input nodes: the data arriving at the container port this node stands for.
+    DataPtr outerInput();
 
 private:
     friend class Evaluator;

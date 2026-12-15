@@ -14,7 +14,8 @@ namespace vfx {
 //  - `step(state, frame)` advances from frame-1 to frame (called once per integer frame).
 // The state is rebuilt from `startFrame` when the node's signature changes (any parameter or upstream
 // edit) or when an earlier frame than the cached one is requested. Frames before startFrame return the
-// initial state. The node must declare TimeBehavior::Dependent.
+// initial state. The node must declare TimeBehavior::Dependent. When `step` throws (a cancelled or
+// failed cook), the cached state is discarded, so a re-cook gives the same result as an uninterrupted one.
 inline constexpr int kMaxSimSteps = 100000;
 
 template <class State>
@@ -43,7 +44,15 @@ const State& simulate(CookContext& ctx, int startFrame, const std::function<void
     }
     while (cache->frame < target) {
         if (ctx.cancelled()) ctx.fail("cancelled");
-        step(cache->state, cache->frame + 1);
+        try {
+            step(cache->state, cache->frame + 1);
+        } catch (...) {
+            // A step that throws (cancel, error) may have changed the state part-way through the frame
+            // while cache->frame was not advanced: drop the cache so the next cook rebuilds it from
+            // startFrame instead of stepping the same frame again on top of a half-stepped state.
+            if (slot == cache) slot.reset();
+            throw;
+        }
         ++cache->frame;
     }
     return cache->state;

@@ -1,0 +1,368 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Torch Flame Flipbook",
+    "category": "Flipbook",
+    "description": "Looping torch / candle-like flame with a combustion model: fuel from a small nozzle (torch_sim source) burns above ignition_temperature, the heat lifts a narrow flame that radiative cooling and shredding tear into flickering tongues. The temperature is normalised and softened (torch_norm, torch_soft), colourised with an HDR ramp (torch_ramp: red translucent tips, orange body, white-yellow core), given a bloom halo (torch_bloom) and ACES tone mapping (torch_tonemap), and baked to T_Torch_SubUV8x8 (256 x 256 px cells, seamless loop, edge padding, high-quality motion vectors). torch_heat makes a matching heat-haze offset flipbook T_TorchHeat_SubUV8x8 for a refraction material. Tweak burn_rate / heat_output for flame height, shredding for more tongues and $SEED for variations. In UE5 use a Niagara sprite with SubUV 8x8 and an additive emissive material; put the heat flipbook on a second, slightly larger sprite with a distortion material."
+  },
+  "settings": {
+    "name": "Torch",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "torch_tonemap",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "torch_sim",
+      "type": "sim.smoke2d",
+      "pos": [
+        0,
+        0.0
+      ],
+      "params": {
+        "width": 256,
+        "height": 256,
+        "start_frame": {
+          "expr": "$FSTART - 40"
+        },
+        "substeps": 2,
+        "time_scale": 1.0,
+        "source_center": [
+          0.5,
+          0.9
+        ],
+        "source_radius": 0.075,
+        "source_density": 0.3,
+        "source_temperature": 0.5,
+        "source_velocity": [
+          0.0,
+          -0.3
+        ],
+        "source_noise": 0.5,
+        "buoyancy": 5.0,
+        "gravity": 0.0,
+        "wind": [
+          0.0,
+          0.0
+        ],
+        "vorticity": 3.0,
+        "turbulence": 1.5,
+        "turbulence_scale": 10.0,
+        "dissipation": 2.5,
+        "cooling": 10.0,
+        "velocity_damping": 1.5,
+        "pressure_iterations": 60,
+        "boundary": "open",
+        "seed": {
+          "expr": "$SEED"
+        },
+        "advection": "maccormack",
+        "pressure_solver": "sor",
+        "combustion": true,
+        "source_fuel": 1.0,
+        "ignition_temperature": 0.2,
+        "burn_rate": 9.0,
+        "heat_output": 1.3,
+        "soot_output": 0.0,
+        "burn_expansion": 1.0,
+        "flame_lifetime": 0.12,
+        "cooling_model": "radiative",
+        "shredding": 2.0,
+        "turbulence_octaves": 3,
+        "turbulence_mask": "temperature"
+      },
+      "inputs": {},
+      "comment": "Combustion: fuel from the nozzle burns into heat; radiative cooling and shredding make the tongues."
+    },
+    {
+      "id": 2,
+      "name": "torch_norm",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "in_black": 0.0,
+        "in_white": 1.2,
+        "gamma": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_sim",
+            "output": "temperature"
+          }
+        ]
+      },
+      "comment": "Temperature 0..1.2 -> 0..1."
+    },
+    {
+      "id": 3,
+      "name": "torch_soft",
+      "type": "img.blur",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "params": {
+        "radius": 1.5,
+        "wrap": "black",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_norm",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Soft, wispy edges."
+    },
+    {
+      "id": 4,
+      "name": "torch_ramp",
+      "type": "img.ramp",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "source": "luminance",
+        "preserve_alpha": false,
+        "color_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "pos": 0.05,
+              "value": [
+                0.3,
+                0.02,
+                0.0,
+                0.08
+              ]
+            },
+            {
+              "pos": 0.15,
+              "value": [
+                1.0,
+                0.12,
+                0.0,
+                0.6
+              ]
+            },
+            {
+              "pos": 0.3,
+              "value": [
+                1.8,
+                0.4,
+                0.02,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.55,
+              "value": [
+                3.0,
+                1.0,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.8,
+              "value": [
+                5.0,
+                2.6,
+                0.6,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                8.0,
+                5.5,
+                2.5,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_soft",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "HDR flame colour: translucent red tips, orange body, white-yellow core."
+    },
+    {
+      "id": 5,
+      "name": "torch_bloom",
+      "type": "img.bloom",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "threshold": 1.0,
+        "intensity": 0.3,
+        "radius": 12.0,
+        "wrap": "black",
+        "affect_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_ramp",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Glow around the hot core."
+    },
+    {
+      "id": 6,
+      "name": "torch_tonemap",
+      "type": "img.tonemap",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {
+        "operator": "aces",
+        "exposure": 0.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_bloom",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "HDR -> 0..1 without a flat white core."
+    },
+    {
+      "id": 7,
+      "name": "torch_out",
+      "type": "out.flipbook",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "params": {
+        "name": "Torch",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "loop_blend": 8,
+        "format": "png8",
+        "srgb": true,
+        "motion_vectors": true,
+        "mv_quality": "high",
+        "mv_auto_strength": true,
+        "edge_padding": true,
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_tonemap",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Seamless 8x8 loop with motion vectors (strength chosen automatically)."
+    },
+    {
+      "id": 8,
+      "name": "torch_heat",
+      "type": "img.heatdistort",
+      "pos": [
+        880.0,
+        220.0
+      ],
+      "params": {
+        "strength": 1.0,
+        "blur": 10.0,
+        "noise": 0.6,
+        "noise_scale": 5.0,
+        "offset": [
+          0.0,
+          0.0,
+          {
+            "expr": "$T * 1.5"
+          }
+        ],
+        "wrap": "black"
+      },
+      "inputs": {
+        "heat": [
+          {
+            "node": "torch_sim",
+            "output": "temperature"
+          }
+        ]
+      },
+      "comment": "Heat-haze offset map (RG = 0.5 + 0.5 offset, A = heat mask)."
+    },
+    {
+      "id": 9,
+      "name": "torch_heat_out",
+      "type": "out.flipbook",
+      "pos": [
+        1100.0,
+        220.0
+      ],
+      "params": {
+        "name": "TorchHeat",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "loop_blend": 8,
+        "format": "png8",
+        "srgb": false,
+        "compression": "default",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "torch_heat",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Linear data flipbook for the distortion material."
+    }
+  ]
+}

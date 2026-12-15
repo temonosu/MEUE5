@@ -8,6 +8,7 @@
 #include <imgui_stdlib.h>
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -64,6 +65,44 @@ int sliderInt(double v) { return (int)std::clamp(v, (double)(INT_MIN / 2), (doub
 
 } // namespace
 
+// ---------------------------------------------------------------- File parameters (REQ-GUI-015)
+
+std::vector<std::string> fileParamFilters(const NodeTypeDef& node, const ParamDef& param) {
+    // Format words as they appear in help texts ("png, jpg, ...", "OBJ / glTF / GLB") -> extensions, in
+    // the order the dialog lists them.
+    static const std::vector<std::pair<const char*, std::vector<const char*>>> kFormats = {
+        {"png", {".png"}}, {"jpg", {".jpg", ".jpeg"}}, {"jpeg", {".jpg", ".jpeg"}}, {"tga", {".tga"}}, {"bmp", {".bmp"}}, {"hdr", {".hdr"}},
+        {"exr", {".exr"}}, {"tif", {".tif", ".tiff"}}, {"tiff", {".tif", ".tiff"}}, {"obj", {".obj"}}, {"gltf", {".gltf"}}, {"glb", {".glb"}},
+        {"fbx", {".fbx"}}, {"ply", {".ply"}}, {"stl", {".stl"}}, {"abc", {".abc"}}, {"vdb", {".vdb"}}, {"json", {".json"}}, {"csv", {".csv"}},
+        {"wav", {".wav"}},
+    };
+    static const std::vector<std::string> kImage = {".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".exr"};
+    static const std::vector<std::string> kMesh = {".obj", ".gltf", ".glb", ".fbx", ".ply", ".stl"};
+    std::vector<std::string> words;
+    {
+        const std::string text = param.help + " " + param.label + " " + node.description;
+        std::string w;
+        for (size_t k = 0; k <= text.size(); ++k) {
+            const char ch = k < text.size() ? text[k] : ' ';
+            if (std::isalnum((unsigned char)ch)) w += (char)std::tolower((unsigned char)ch);
+            else if (!w.empty()) {
+                words.push_back(w);
+                w.clear();
+            }
+        }
+    }
+    std::vector<std::string> out;
+    for (const auto& [word, exts] : kFormats)
+        if (std::find(words.begin(), words.end(), word) != words.end())
+            for (const char* e : exts)
+                if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+    if (!out.empty()) return out;
+    const auto starts = [](const std::string& s, const char* p) { return s.rfind(p, 0) == 0; };
+    if (starts(node.category, "Image") || starts(node.name, "img.")) return kImage;
+    if (starts(node.category, "Geometry") || starts(node.name, "geo.") || starts(node.name, "io.")) return kMesh;
+    return {};
+}
+
 std::string App::mergeKey(NodeId id, size_t index) const {
     return "param:" + std::to_string(id) + ":" + std::to_string(index) + ":" + std::to_string(editGeneration_);
 }
@@ -92,7 +131,7 @@ void App::flushTextEdit() {
 void App::commitTextEdit(const TextEdit& e) {
     using Kind = TextEdit::Kind;
     if (e.kind == Kind::None) return;
-    const Node* n = session_.graph().find(e.node);
+    const Node* n = session_.graph().findDeep(e.node);
     if (!n || n->def != e.def) return; // deleted, or a node of a replaced project that reuses the id
     std::string text = e.key;
     if (e.kind != Kind::Number) {
@@ -101,11 +140,11 @@ void App::commitTextEdit(const TextEdit& e) {
         text = it->second;
     }
     if (e.kind == Kind::Name) {
-        if (text != n->name) run("update_node", {{"node", n->name}, {"name", text}});
+        if (text != n->name) run("update_node", {{"node", Session::nodePath(*n)}, {"name", text}});
         return;
     }
     if (e.kind == Kind::Comment) {
-        if (text != n->comment) run("update_node", {{"node", n->name}, {"comment", text}});
+        if (text != n->comment) run("update_node", {{"node", Session::nodePath(*n)}, {"comment", text}});
         return;
     }
     if (e.index >= n->params.size()) return;
@@ -140,12 +179,14 @@ void App::commitTextEdit(const TextEdit& e) {
 }
 
 void App::commitParam(NodeId id, size_t index, const ParamValue& v, bool merge) {
-    const Node* n = session_.graph().find(id);
+    const Node* n = session_.graph().findDeep(id);
     if (!n || index >= n->params.size()) return;
     const std::string label = "Set " + n->name + "." + n->def->params[index].name;
     edit(label, [&](Graph& g) {
-        Node* node = g.find(id);
+        Node* node = g.findDeep(id);
         if (!node) throw CommandError("node no longer exists");
+        if (node->graph) node->graph->requireEditable();
+        if (index >= node->params.size()) throw CommandError("parameter no longer exists");
         node->params[index] = v;
         g.touch();
     }, merge ? mergeKey(id, index) : std::string(), !merge);
@@ -154,12 +195,26 @@ void App::commitParam(NodeId id, size_t index, const ParamValue& v, bool merge) 
 // Evaluates one expression component in isolation (other components' expressions removed) so that the
 // error, if any, belongs to this component. Returns the error message ("" when fine).
 std::string App::exprError(const Node& node, size_t index, int comp, double* value) {
-    Node probe = node; // copies parameters; evaluation never touches the graph
+    // A stand-in with the node's identity and parameters (a Node is not copyable: containers own their
+    // inner graph). Evaluation reads the parameters, the type and the graph it lives in (for ch("../x")
+    // and links) and never touches the graph.
+    Node probe;
+    probe.id = node.id;
+    probe.name = node.name;
+    probe.def = node.def;
+    probe.baseDef = node.baseDef;
+    probe.baseParamCount = node.baseParamCount;
+    probe.graph = node.graph;
+    probe.asset = node.asset;
+    probe.locked = node.locked;
+    probe.params = node.params;
     for (size_t k = 0; k < probe.params.size(); ++k)
         for (int c = 0; c < 4; ++c)
             if (k != index || c != comp) probe.params[k].expr[c].clear();
     try {
-        EvalParams ep = session_.evaluator().evalParams(probe, session_.frame());
+        Evaluator* ev = session_.evaluatorFor(node);
+        if (!ev) return {};
+        EvalParams ep = ev->evalParams(probe, session_.frame());
         if (value) *value = ep.entries[index].v[comp];
         return {};
     } catch (const std::exception& e) {
@@ -172,7 +227,7 @@ std::string App::exprError(const Node& node, size_t index, int comp, double* val
 
 void App::paramContextMenu(NodeId id, size_t index) {
     if (!ImGui::BeginPopup("##param_ctx")) return;
-    const Node* node = session_.graph().find(id);
+    const Node* node = session_.graph().findDeep(id);
     if (!node || index >= node->params.size()) {
         ImGui::EndPopup();
         return;
@@ -207,6 +262,12 @@ void App::paramContextMenu(NodeId id, size_t index) {
             }
         }
     }
+    bool promote = false;
+    if (node->graph && node->graph->owner() && pv.link.empty()) {
+        ImGui::Separator();
+        const std::string lbl = "Promote to " + node->graph->owner()->name;
+        if (recMenuItem("pctx:Promote", lbl.c_str(), nullptr, false, !Session::isReadOnly(*node->graph))) promote = true;
+    }
     if (ImGui::MenuItem("Copy name")) {
         ImGui::SetClipboardText(def.name.c_str());
         status("Copied '" + def.name + "'");
@@ -214,6 +275,7 @@ void App::paramContextMenu(NodeId id, size_t index) {
     if (ImGui::MenuItem("Copy value (JSON)")) ImGui::SetClipboardText(paramToJson(def, pv).dump().c_str());
     ImGui::EndPopup();
     if (commit) commitParam(id, index, nv, false);
+    else if (promote) promoteParam(id, index);
 }
 
 // Expression text field for one component. Returns 0 when the component has no expression, 1 when the
@@ -374,12 +436,16 @@ void App::drawNumericParam(const Node& node, size_t index) {
 }
 
 void App::drawParam(NodeId id, size_t index) {
-    const Node* nodePtr = session_.graph().find(id);
+    const Node* nodePtr = session_.graph().findDeep(id);
     if (!nodePtr || index >= nodePtr->params.size()) return;
     // `node` / `pv` are only valid until the first commit (App::edit); every case below commits last.
     const Node& node = *nodePtr;
-    const ParamDef& def = node.def->params[index]; // owned by the registry: stays valid
+    // `def` too: a container's type is its own copy (promoted parameters), rebuilt by some commands. What
+    // is needed after a commit is copied first.
+    const ParamDef& def = node.def->params[index];
     const ParamValue& pv = node.params[index];
+    const std::string paramName = def.name;
+    const ParamType paramType = def.type;
     ImGui::PushID((int)index);
     ++paramWidgets_;
     paramTypesDrawn.insert(def.type);
@@ -409,6 +475,13 @@ void App::drawParam(NodeId id, size_t index) {
     ImGui::PushItemWidth(-FLT_MIN);
     ImGui::BeginGroup();
 
+    if (!pv.link.empty()) {
+        // follows a parameter of an enclosing container (promoted): edited there
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kColExpr, "-> %s", pv.link.c_str());
+        testRecordText("paramlink:" + def.name, pv.link);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Promoted: this value follows the container's parameter '%s'. Edit it on the container.", pv.link.c_str());
+    } else
     switch (def.type) {
         case ParamType::Float:
         case ParamType::Int:
@@ -451,20 +524,31 @@ void App::drawParam(NodeId id, size_t index) {
         case ParamType::File: {
             const std::string key = "file:" + std::to_string(id) + ":" + std::to_string(index);
             std::string& buf = textBuffer(key, pv.s);
-            const float bw = ImGui::CalcTextSize("...").x + ImGui::GetStyle().FramePadding.x * 2;
+            const float bw = ImGui::CalcTextSize("Browse...").x + ImGui::GetStyle().FramePadding.x * 2;
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw - 4);
             ImGui::InputText("##v", &buf);
             testRecord("text:" + def.name);
             if (ImGui::IsItemActive()) markTextActive(TextEdit::Kind::Text, key, node, index);
             const bool typedPath = ImGui::IsItemDeactivatedAfterEdit() && buf != pv.s;
             ImGui::SameLine(0, 4);
-            if (ImGui::Button("...")) {
+            const bool browse = ImGui::Button("Browse...");
+            testRecord("file:browse:" + def.name);
+            if (browse) {
                 std::string initial = pv.s;
                 if (!initial.empty() && std::filesystem::path(initial).is_relative()) initial = (std::filesystem::path(session_.projectDirectory()) / initial).string();
                 if (initial.empty()) initial = session_.projectDirectory();
-                fileDialog.open(FileDialog::Mode::Open, "Choose file for " + node.name + "." + def.name, {}, initial, [this, id, index](const std::string& path) {
-                    const Node* n = session_.graph().find(id);
-                    if (!n || index >= n->params.size()) return;
+                // The dialog stays open while agents run commands (MCP is pumped every frame), and a replaced
+                // project (new / open / recipe) reuses node ids: the callback checks that the id still names
+                // the node and parameter the dialog was opened for, by path, type and parameter name.
+                const std::string nodePath = Session::nodePath(node), typeName = node.def->name;
+                fileDialog.open(FileDialog::Mode::Open, "Choose file for " + node.name + "." + def.name, fileParamFilters(*node.def, def), initial,
+                                [this, id, index, nodePath, typeName, paramName](const std::string& path) {
+                    const Node* n = session_.graph().findDeep(id);
+                    if (!n || index >= n->params.size() || Session::nodePath(*n) != nodePath || n->def->name != typeName || index >= n->def->params.size() ||
+                        n->def->params[index].name != paramName) {
+                        status("The file was not used: " + nodePath + "." + paramName + " no longer exists (the project changed while the dialog was open)", true);
+                        return;
+                    }
                     ParamValue v = n->params[index];
                     // Store paths inside the project directory relative to it (portable projects).
                     std::error_code ec;
@@ -473,7 +557,11 @@ void App::drawParam(NodeId id, size_t index) {
                     commitParam(id, index, v, false);
                 });
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Browse...");
+            if (ImGui::IsItemHovered()) {
+                std::string f;
+                for (const std::string& e : fileParamFilters(*node.def, def)) f += (f.empty() ? "" : " ") + e;
+                ImGui::SetTooltip("Choose a file (%s)", f.empty() ? "all files" : f.c_str());
+            }
             if (typedPath) {
                 ParamValue v = pv;
                 v.s = buf;
@@ -521,10 +609,10 @@ void App::drawParam(NodeId id, size_t index) {
         }
     }
     ImGui::EndGroup();
-    testRecord("paramw:" + def.name);
+    testRecord("paramw:" + paramName);
     ImGui::PopItemWidth();
     // right-click anywhere on the widget (ramps use the right button to delete keys: use the label there)
-    if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && def.type != ParamType::Ramp && def.type != ParamType::ColorRamp)
+    if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && paramType != ParamType::Ramp && paramType != ParamType::ColorRamp)
         ImGui::OpenPopup("##param_ctx");
     paramContextMenu(id, index);
     ImGui::PopID();
@@ -558,13 +646,20 @@ void App::drawParameters() {
         return;
     }
     const NodeId id = node->id;
-    const NodeTypeDef& def = *node->def;
-    Graph& g = session_.graph();
+    // Neither the node, its type nor the graph is held across a command: a failed command restores the
+    // project snapshot (Session::mutate), which rebuilds every node and frees the inner graphs of
+    // containers, and a container's type is its own copy (ownDef), replaced by update_asset, a rejected
+    // rename and other rebuilds. gone() looks all three up again by id.
+    const NodeTypeDef* def = node->def;
+    const bool readOnly = viewReadOnly();
     // Widget ids are per node: text typed for one node can never be delivered to the same field of another.
     ImGui::PushID((int)id);
-    auto gone = [&]() { // re-fetches `node` after a command (see App::edit); true when it no longer exists
-        node = g.find(id);
-        if (node) return false;
+    auto gone = [&]() { // re-fetches `node` and `def` after a command (see App::edit); true when the node no longer exists
+        node = viewGraph().find(id);
+        if (node) {
+            def = node->def;
+            return false;
+        }
         ImGui::PopID();
         ImGui::End();
         return true;
@@ -577,7 +672,9 @@ void App::drawParameters() {
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 3));
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 4);
+        if (readOnly) ImGui::BeginDisabled(); // (REQ-GUI-017: nothing inside a locked instance is editable)
         ImGui::InputText("##node_name", &buf);
+        if (readOnly) ImGui::EndDisabled();
         testRecord("params:name");
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
@@ -586,26 +683,37 @@ void App::drawParameters() {
         if (ImGui::IsItemDeactivatedAfterEdit() && buf != node->name) {
             // A rejected name (taken, invalid) is reported in the status bar; the field mirrors the model
             // again from the next frame on.
-            run("update_node", {{"node", node->name}, {"name", buf}});
+            run("update_node", {{"node", Session::nodePath(*node)}, {"name", buf}});
             if (gone()) return;
         }
     }
-    const DataType dt = def.outputs.empty() ? (def.inputs.empty() ? DataType::None : def.inputs[0].type) : def.outputs[0].type;
-    ImGui::TextColored(dataTypeColorV(dt), "%s", def.name.c_str());
+    const DataType dt = def->outputs.empty() ? (def->inputs.empty() ? DataType::None : def->inputs[0].type) : def->outputs[0].type;
+    ImGui::TextColored(dataTypeColorV(dt), "%s", def->name.c_str());
     ImGui::SameLine();
-    ImGui::TextDisabled("%s  ·  %s", def.label.c_str(), def.category.c_str());
+    ImGui::TextDisabled("%s  ·  %s", def->label.c_str(), def->category.c_str());
     // flags: on the same line when they fit
     auto flag = [](const char* text, ImVec4 col) {
         ImGui::SameLine();
         if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
         ImGui::TextColored(col, "%s", text);
     };
-    if (g.displayNode == id) flag("[display]", ImVec4(0.35f, 0.8f, 1.0f, 1.0f));
+    if (viewGraph().displayNode == id) flag("[display]", ImVec4(0.35f, 0.8f, 1.0f, 1.0f));
     if (node->bypass) flag("[bypass]", kColWarning);
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("%s", def.description.c_str());
+    ImGui::TextDisabled("%s", def->description.c_str());
     ImGui::PopTextWrapPos();
-    if (const NodeStatus* st = session_.evaluator().status(id)) {
+    if (readOnly) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(kColWarning, "Inside a locked asset instance: read-only. Unlock the instance to edit it.");
+        ImGui::PopTextWrapPos();
+        testRecordText("params:readonly", "1");
+    }
+    if (node->isContainer()) {
+        drawContainerSection(id);
+        if (gone()) return;
+    }
+    Evaluator* pev = viewEvaluator();
+    if (const NodeStatus* st = pev ? pev->status(id) : nullptr) {
         if (!st->error.empty()) {
             ImGui::PushTextWrapPos(0);
             ImGui::TextColored(kColError, "Error: %s", st->error.c_str());
@@ -621,11 +729,13 @@ void App::drawParameters() {
         const std::string key = "comment:" + std::to_string(id);
         std::string& buf = textBuffer(key, node->comment);
         ImGui::SetNextItemWidth(-FLT_MIN);
+        if (readOnly) ImGui::BeginDisabled();
         ImGui::InputTextWithHint("##comment", "comment", &buf);
+        if (readOnly) ImGui::EndDisabled();
         testRecord("params:comment");
         if (ImGui::IsItemActive()) markTextActive(TextEdit::Kind::Comment, key, *node);
         if (ImGui::IsItemDeactivatedAfterEdit() && buf != node->comment) {
-            run("update_node", {{"node", node->name}, {"comment", buf}});
+            run("update_node", {{"node", Session::nodePath(*node)}, {"comment", buf}});
             if (gone()) return;
         }
     }
@@ -635,13 +745,22 @@ void App::drawParameters() {
     // (the child window keeps one id for every node; the node id is pushed again inside it)
     if (ImGui::BeginChild("##params", ImVec2(0, 0), ImGuiChildFlags_None)) {
         ImGui::PushID((int)id);
-        if (def.params.empty()) ImGui::TextDisabled("This node has no parameters.");
-        for (size_t k = 0; k < def.params.size(); ++k) {
-            node = g.find(id); // a previous widget may have committed (graph snapshot restored on error)
+        if (def->params.empty()) ImGui::TextDisabled("This node has no parameters.");
+        if (readOnly) ImGui::BeginDisabled();
+        for (size_t k = 0;; ++k) {
+            // a previous widget may have committed (graph snapshot restored on error, container type rebuilt)
+            node = viewGraph().find(id);
             if (!node) break;
-            if (!paramVisible(*node, def.params[k])) continue;
+            def = node->def;
+            if (k >= def->params.size()) break;
+            if (node->isContainer() && k == node->baseParamCount) {
+                ImGui::SeparatorText("Promoted parameters");
+                testRecord("params:promoted");
+            }
+            if (!paramVisible(*node, def->params[k])) continue;
             drawParam(id, k);
         }
+        if (readOnly) ImGui::EndDisabled();
         ImGui::PopID();
     }
     ImGui::EndChild();

@@ -1,0 +1,305 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Wall Destruction (Rigid Body Sim, Rigid VAT)",
+    "category": "Destruction",
+    "description": "A 3 x 2 m stone wall Voronoi-fractured into 70 glued chunks and hit by an explosion impulse at frame 8: sim.rigidbody (Jolt) collides the chunks with each other and the ground, and the glue bonds near the blast break first so the wall cracks progressively instead of exploding all at once. Baked to a rigid VAT (SM_WallDestruction_VAT + position/rotation textures, JSON, .ush) and a per-chunk point cache (P, orient, v, w, active, mass, size) for Niagara debris/dust spawning, plus the intact wall mesh. Tune the blast with impulse_center/radius/strength/frame, the crack spread with glue_strength (lower = more chunks break off), the break pattern with fracture count and the SEED global. In UE5 swap the intact mesh for the VAT mesh at the impact frame and drive the VAT material Frame with seconds since impact * 30."
+  },
+  "settings": {
+    "name": "WallDestruction",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 59,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "rbd",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "wall",
+      "type": "geo.box",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Wall to destroy: 3 m wide, 2 m high, 0.3 m thick, standing on the ground.",
+      "params": {
+        "size": [
+          3.0,
+          2.0,
+          0.3
+        ],
+        "center": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "divisions": 1
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "fracture",
+      "type": "geo.voronoifracture",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "count = number of chunks, SEED global = crack pattern, gap = visible crack width.",
+      "params": {
+        "count": 70,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "gap": 0.002,
+        "min_thickness": 0.02
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "wall",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "inside_color",
+      "type": "geo.color",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Vertex colour: outer faces grey, fresh inner crack faces warm (mask for an inner-face material).",
+      "params": {
+        "mode": "ramp",
+        "color": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "source": "attribute",
+        "attribute": "inside",
+        "color_ramp": {
+          "interp": "constant",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.55,
+                0.53,
+                0.5,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                0.8,
+                0.62,
+                0.45,
+                1.0
+              ]
+            }
+          ]
+        },
+        "alpha_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "write_alpha": false,
+        "class": "vertex",
+        "seed": 0
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "fracture",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "rbd",
+      "type": "sim.rigidbody",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Rigid-body sim: glued stone chunks (2400 kg/m3); the impulse at frame 8 punches a hole and the glue breaks progressively around it.",
+      "params": {
+        "time_scale": 1.0,
+        "substeps": 2,
+        "iterations": 10,
+        "gravity": [
+          0.0,
+          -9.8,
+          0.0
+        ],
+        "linear_damping": 0.05,
+        "angular_damping": 0.1,
+        "shape": "convex_hull",
+        "mass_mode": "density",
+        "min_size": 0.01,
+        "use_point_velocity": true,
+        "ground": true,
+        "ground_y": 0.0,
+        "sleep": true,
+        "sleep_threshold": 0.05,
+        "max_pieces": 10000,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "density": 2400.0,
+        "mass": 1.0,
+        "friction": 0.7,
+        "restitution": 0.15,
+        "initial_velocity": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "initial_angular_velocity": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "impulse": true,
+        "impulse_frame": {
+          "expr": "$FSTART + 8"
+        },
+        "impulse_center": [
+          0.3,
+          1.0,
+          -0.35
+        ],
+        "impulse_radius": 1.0,
+        "impulse_strength": 12.0,
+        "impulse_falloff": 1.0,
+        "activation": "all",
+        "activate_frame": 0.0,
+        "activate_speed": 0.5,
+        "activate_center": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "activate_radius": 0.0,
+        "activate_growth": 2.0,
+        "glue": true,
+        "glue_strength": 4000.0,
+        "glue_distance": 0.02
+      },
+      "inputs": {
+        "pieces": [
+          {
+            "node": "inside_color",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "export_vat",
+      "type": "out.vat",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Rigid VAT over the frame range: one column per chunk, rest mesh SM_WallDestruction_VAT with uv2 lookup.",
+      "params": {
+        "name": "WallDestruction",
+        "mode": "rigid",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "position_format": "exr16",
+        "normals": true,
+        "max_width": 4096,
+        "loop": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "rbd",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "export_points",
+      "type": "out.pointcache",
+      "pos": [
+        880.0,
+        120.0
+      ],
+      "comment": "Per-chunk points (centre of mass + orientation + velocities) as a Niagara point cache.",
+      "params": {
+        "name": "WallDestruction_Chunks",
+        "format": "hbjson",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "attributes": "orient w active mass size"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "rbd",
+            "output": "points"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "export_intact",
+      "type": "out.mesh",
+      "pos": [
+        220.0,
+        120.0
+      ],
+      "comment": "Unbroken wall to show before the impact (swap to the VAT mesh at the impact frame).",
+      "params": {
+        "name": "Wall_Intact",
+        "format": "glb",
+        "vertex_colors": true,
+        "compute_normals": true
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "wall",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

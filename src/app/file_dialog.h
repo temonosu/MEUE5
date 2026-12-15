@@ -20,6 +20,9 @@ public:
               std::function<void(const std::string&)> onOk);
     void draw(); // call every frame
     bool isOpen() const { return visible_ || requestOpen_; }
+    const std::vector<std::string>& filters() const { return filters_; }
+    const std::string& title() const { return title_; }
+    Mode mode() const { return mode_; }
     void close();
 
 private:

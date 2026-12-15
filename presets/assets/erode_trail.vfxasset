@@ -1,0 +1,222 @@
+{
+  "vfxtool": "asset",
+  "version": 1,
+  "name": "erode_trail",
+  "label": "Erode Trail",
+  "category": "Image/Filter",
+  "description": "Smears an image into a fading trail: a feedback loop that shifts, blurs and dims the previous pass and keeps the brightest value. For comet tails, speed streaks and dripping masks; iterations sets the length.",
+  "asset_version": "1.0",
+  "kind": "flow.repeat",
+  "params": {
+    "iterations": 12,
+    "max_iterations": 1000,
+    "angle": 90.0,
+    "distance": 0.01,
+    "blur": 1.5,
+    "decay": 0.85
+  },
+  "interface": {
+    "params": [
+      {
+        "name": "angle",
+        "label": "Angle",
+        "type": "float",
+        "default": 90.0,
+        "min": 0.0,
+        "max": 360.0,
+        "help": "Direction the trail grows in, in degrees: 0 = right, 90 = up (counter-clockwise on screen)."
+      },
+      {
+        "name": "distance",
+        "label": "Distance",
+        "type": "float",
+        "default": 0.01,
+        "min": 0.0,
+        "max": 0.1,
+        "hard_min": true,
+        "help": "How far the image moves per iteration, in UV units. Trail length = iterations x distance."
+      },
+      {
+        "name": "blur",
+        "label": "Blur",
+        "type": "float",
+        "default": 1.5,
+        "min": 0.0,
+        "max": 16.0,
+        "hard_min": true,
+        "help": "Blur radius in pixels added per iteration: the trail gets softer towards its end."
+      },
+      {
+        "name": "decay",
+        "label": "Decay",
+        "type": "float",
+        "default": 0.85,
+        "min": 0.0,
+        "max": 1.0,
+        "hard_min": true,
+        "hard_max": true,
+        "help": "Brightness kept per iteration (1 = the trail does not fade, 0 = no trail)."
+      }
+    ]
+  },
+  "subgraph": {
+    "display_node": "result",
+    "nodes": [
+      {
+        "id": 2,
+        "name": "image",
+        "type": "flow.input_image",
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "params": {
+          "index": 0,
+          "optional": false,
+          "loop": "auto",
+          "description": "The image to smear (a bright shape on black works best)."
+        },
+        "inputs": {}
+      },
+      {
+        "id": 3,
+        "name": "result",
+        "type": "flow.output_image",
+        "pos": [
+          1100.0,
+          0.0
+        ],
+        "params": {
+          "index": 0,
+          "description": "The image with its trail."
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "keep_brightest",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 4,
+        "name": "shift",
+        "type": "img.transform",
+        "pos": [
+          220.0,
+          60.0
+        ],
+        "comment": "Each pass moves the result of the previous pass a little further.",
+        "params": {
+          "translate": [
+            {
+              "expr": "cos(radians(ch(\"../angle\"))) * ch(\"../distance\")"
+            },
+            {
+              "expr": "-sin(radians(ch(\"../angle\"))) * ch(\"../distance\")"
+            }
+          ],
+          "rotate": 0.0,
+          "scale": [
+            1.0,
+            1.0
+          ],
+          "pivot": [
+            0.5,
+            0.5
+          ],
+          "wrap": "repeat",
+          "filter": "bilinear"
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "image",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 5,
+        "name": "soften",
+        "type": "img.blur",
+        "pos": [
+          440.0,
+          60.0
+        ],
+        "params": {
+          "radius": {
+            "expr": "ch(\"../blur\")"
+          },
+          "wrap": "repeat",
+          "channels": "rgba"
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "shift",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 6,
+        "name": "fade",
+        "type": "img.math",
+        "pos": [
+          660.0,
+          60.0
+        ],
+        "params": {
+          "operation": "multiply",
+          "value": {
+            "expr": "ch(\"../decay\")"
+          },
+          "value2": 1.0,
+          "channels": "rgba"
+        },
+        "inputs": {
+          "a": [
+            {
+              "node": "soften",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 7,
+        "name": "keep_brightest",
+        "type": "img.blend",
+        "pos": [
+          880.0,
+          0.0
+        ],
+        "params": {
+          "mode": "max",
+          "opacity": 1.0,
+          "channels": "rgba",
+          "clamp": false
+        },
+        "inputs": {
+          "a": [
+            {
+              "node": "image",
+              "output": "image"
+            }
+          ],
+          "b": [
+            {
+              "node": "fade",
+              "output": "image"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "assets": {}
+}

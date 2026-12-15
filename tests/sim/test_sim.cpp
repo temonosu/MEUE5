@@ -610,3 +610,101 @@ TEST_CASE("REQ-SIM-003: resolution 24 runs 20 frames within seconds; default res
 }
 
 TEST_CASE("REQ-SIM-003: node metadata") { checkNodeMetadata("sim."); }
+
+// ---------------------------------------------------------------- cancel inside a frame, thin-slab MGPCG
+
+namespace {
+std::vector<float> flatData(DataPtr d) {
+    if (!d) return {};
+    if (d->type() == DataType::Volume) return std::static_pointer_cast<const Volume>(d)->data;
+    if (d->type() == DataType::Image) return std::static_pointer_cast<const Image>(d)->data;
+    if (d->type() == DataType::Geometry) return std::static_pointer_cast<const Geometry>(d)->points.find("P")->f;
+    return {};
+}
+// Cooks `type` to frame 3, cancels the cook of frame 6 after `k` polls (inside a step for most k), cooks
+// frame 6 again and returns the largest difference to a graph that cooked frame 6 without interruption.
+double cancelResumeDiff(const std::string& type, std::initializer_list<std::pair<std::string, json>> params, int k, std::string& err) {
+    TestGraph a;
+    Node& na = a.add(type, params);
+    const std::vector<float> ref = flatData(a.eval.cook(na.id, 0, 6));
+    TestGraph b;
+    Node& nb = b.add(type, params);
+    b.eval.cook(nb.id, 0, 3);
+    int polls = 0;
+    b.eval.cancelCheck = [&] { return ++polls > k; };
+    err = b.cookError(nb, 6);
+    b.eval.cancelCheck = nullptr;
+    const std::vector<float> res = flatData(b.eval.cook(nb.id, 0, 6));
+    if (ref.size() != res.size() || ref.empty()) return 1e30;
+    double md = 0;
+    for (size_t i = 0; i < ref.size(); ++i) md = std::max(md, (double)std::abs(ref[i] - res[i]));
+    return md;
+}
+} // namespace
+
+TEST_CASE("REQ-SIM-020: a cook cancelled in the middle of a frame does not change the simulation when re-cooked") {
+    // Before the fix the half-stepped state was kept and the frame was stepped again on top of it
+    // (smoke3d density differed by ~0.009 for every k >= 2).
+    for (const char* solver : {"sor", "mgpcg"})
+        for (int k = 1; k <= 9; ++k) {
+            CAPTURE(solver);
+            CAPTURE(k);
+            std::string err;
+            CHECK(cancelResumeDiff("sim.smoke3d", {{"resolution", 16}, {"substeps", 4}, {"pressure_solver", solver}}, k, err) == 0.0);
+            CHECK(err.find("cancelled") != std::string::npos);
+        }
+    for (int k = 1; k <= 6; ++k) {
+        CAPTURE(k);
+        std::string err;
+        CHECK(cancelResumeDiff("sim.smoke2d", {{"width", 48}, {"height", 48}, {"substeps", 4}}, k, err) == 0.0);
+        CHECK(cancelResumeDiff("sim.particles", {{"substeps", 4}}, k, err) == 0.0);
+    }
+    // A cancelled pressure solve stops at once and reports it instead of returning a partial pressure.
+    fluid::Grid g;
+    g.init(16, 16, 16, Vec3(0.1f), fluid::Bound::Open, fluid::Bound::Open, fluid::Bound::Open);
+    for (size_t i = 0; i < g.u[1].size(); ++i) g.u[1][i] = (float)((i * 7) % 5) - 2.0f;
+    const std::vector<float> before = g.u[1];
+    for (fluid::PressureSolver s : {fluid::PressureSolver::SOR, fluid::PressureSolver::MGPCG}) {
+        int polls = 0;
+        g.cancelled = [&] { return ++polls > 1; };
+        g.project(200, s, 1e-6f);
+        CHECK(g.lastSolve.cancelled);
+        CHECK(g.u[1] == before); // the partial pressure was not applied
+        g.cancelled = nullptr;
+        g.project(200, s, 1e-6f);
+        CHECK_FALSE(g.lastSolve.cancelled);
+        g.u[1] = before;
+    }
+}
+
+TEST_CASE("REQ-SIM-011: MGPCG matches SOR on grids one cell thick with open sides (2.5D slabs)") {
+    // Before the fix MGPCG dropped the open faces of a one-cell axis while the gradient step applied them:
+    // the 32x48x1 slab reached the 10000 m/s velocity clamp (SOR: ~2.3 m/s).
+    struct Case { json size; int res; json center, src; };
+    const std::vector<Case> cases = {
+        {json::array({2.0, 3.0, 0.02}), 48, json::array({0.0, 1.5, 0.0}), json::array({0.0, 0.3, 0.0})},
+        {json::array({4.0, 0.05, 4.0}), 64, json::array({0.0, 0.025, 0.0}), json::array({0.0, 0.025, 0.0})},
+        {json::array({0.02, 3.0, 2.0}), 48, json::array({0.0, 1.5, 0.0}), json::array({0.0, 0.3, 0.0})},
+        {json::array({2.0, 3.0, 2.0}), 24, json::array({0.0, 1.5, 0.0}), json::array({0.0, 0.3, 0.0})},
+    };
+    for (const Case& c : cases)
+        for (const char* bnd : {"open", "closed"}) {
+            CAPTURE(c.size.dump());
+            CAPTURE(std::string(bnd));
+            float vmax[2] = {0, 0};
+            std::vector<float> dens[2];
+            for (int k = 0; k < 2; ++k) {
+                TestGraph t;
+                Node& s = t.add("sim.smoke3d", {{"resolution", c.res}, {"size", c.size}, {"center", c.center}, {"source_center", c.src},
+                                                {"boundary", bnd}, {"pressure_solver", k ? "mgpcg" : "sor"}, {"pressure_iterations", 400}});
+                for (float x : t.volume(s, 10, 2)->data) vmax[k] = std::max(vmax[k], std::abs(x));
+                dens[k] = t.volume(s, 10, 0)->data;
+            }
+            MESSAGE(c.size.dump() << " " << bnd << ": max |vel| sor " << vmax[0] << ", mgpcg " << vmax[1]);
+            CHECK(vmax[1] < 50.0f);
+            CHECK(vmax[1] == doctest::Approx(vmax[0]).epsilon(0.05));
+            double dd = 0, ds = 0;
+            for (size_t i = 0; i < dens[0].size(); ++i) { dd += std::abs(dens[0][i] - dens[1][i]); ds += std::abs(dens[0][i]); }
+            CHECK(dd <= 0.05 * ds + 1e-9);
+        }
+}

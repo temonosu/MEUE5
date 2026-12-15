@@ -4,7 +4,7 @@
   "recipe": {
     "title": "Spark Burst (Point Cache)",
     "category": "Particles",
-    "description": "A burst of 350 hot sparks (sim.particles from a small point-cloud emitter) with gravity, drag, light turbulence and ground bounce/friction, cooling from white-yellow to dark red with shrinking size and fading alpha, baked over the frame range to a Houdini Niagara point cache; the display node shows short motion trails like velocity-aligned sprites. Change burst_count, speed/spread and drag for the fan, bounce/friction for skidding, the colour/size/alpha_over_life ramps for the cooling, and the SEED global for another variation. In UE5 import PC_SparkBurst.hbjson with the Houdini Niagara plugin, play it with the 'Sample Point Cache' module (position, velocity, Cd, Alpha, pscale) and render with a velocity-aligned sprite renderer and an additive emissive material."
+    "description": "A burst of 350 hot sparks (sim.particles from a small point-cloud emitter) with gravity, drag, light turbulence and ground bounce/friction, cooling from white-yellow to dark red with shrinking size and fading alpha, baked over the frame range to a Houdini Niagara point cache; the display node shows short motion trails like velocity-aligned sprites. Change burst_count, speed/spread and drag for the fan, bounce/friction for skidding, the colour/size/alpha_over_life ramps for the cooling, and the SEED global for another variation. In UE5 import PC_SparkBurst.hbjson with the Houdini Niagara plugin, play it with the 'Sample Point Cache' module (position, velocity, Cd, Alpha, pscale) and render with a velocity-aligned sprite renderer and an additive emissive material. Quality: ground hits throw secondary sparks (collision_spawn), sparks leave glowing trail points (trail_rate; the generation attribute tells them apart) and carry a rot attribute; substeps 3 keep fast sparks from tunnelling."
   },
   "settings": {
     "name": "SparkBurst",
@@ -55,7 +55,7 @@
         220.0,
         0.0
       ],
-      "comment": "Burst of sparks: burst_count, speed/spread for the fan, drag + gravity for the arc, ground bounce/friction for skidding sparks, colour/size/alpha over life for cooling.",
+      "comment": "Primary sparks bounce on the ground; every hit throws 2 small secondary sparks (collision_spawn) and every spark leaves 25 trail points per second (trail_rate; generation = 1, short life). rot spins the sprites.",
       "params": {
         "start_frame": {
           "expr": "$FSTART"
@@ -207,8 +207,29 @@
             }
           ]
         },
-        "substeps": 2,
-        "step_code": ""
+        "substeps": 3,
+        "step_code": "",
+        "collision_spawn": 2,
+        "secondary_speed": [
+          0.6,
+          2.2
+        ],
+        "secondary_spread": 70.0,
+        "secondary_life": [
+          0.12,
+          0.35
+        ],
+        "secondary_size": [
+          0.006,
+          0.012
+        ],
+        "secondary_inherit": 0.25,
+        "trail_rate": 25.0,
+        "rotation": true,
+        "spin_range": [
+          -720.0,
+          720.0
+        ]
       },
       "inputs": {
         "emitter": [

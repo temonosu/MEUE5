@@ -1,0 +1,293 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Liquid Splash (Fluid VAT)",
+    "category": "Simulation",
+    "description": "A blob of water (18 cm radius) falls one metre into a shallow pool and splashes against a pillar: sim.liquid (FLIP, the pool and blob are one closed emitter mesh, the pillar a collider SDF) -> geo.particlesurface (smooth level set, marching cubes, Taubin smoothing) -> out.vat in fluid mode, which bakes the changing mesh as a fixed-size triangle soup (T_LiquidSplash_VAT_Pos absolute positions, T_LiquidSplash_VAT_Nrm normals, SM_LiquidSplash_VAT rest mesh with the uv2 lookup, LiquidSplash_VAT.json and .ush). Tweak the blob radius / height, the pool depth, the pillar, liquid resolution (detail) and surface voxel_size (triangle budget). In UE5 paste LiquidSplash_VAT.ush into a material Custom node (inputs UV2 = TexCoord[1], LocalPos = Local Position, Frame = Time * 30, PosTex = T_LiquidSplash_VAT_Pos) and connect it to World Position Offset; use the commented second snippet with T_LiquidSplash_VAT_Nrm for the normal (Tangent Space Normal off), a translucent or opaque water shader, and set the mesh bounds extension from the manifest (vat_bounds_min / max)."
+  },
+  "settings": {
+    "name": "LiquidSplash",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 47,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {}
+  },
+  "display_node": "preview",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "pool",
+      "type": "geo.box",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Shallow pool filling the floor of the domain (closed mesh -> filled with particles). Depth = size y.",
+      "params": {
+        "size": [
+          1.6,
+          0.12,
+          1.6
+        ],
+        "center": [
+          0.0,
+          0.06,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "blob",
+      "type": "geo.sphere",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "The falling blob: radius and drop height (centre y) set the splash size.",
+      "params": {
+        "radius": 0.18,
+        "rows": 16,
+        "columns": 32,
+        "center": [
+          -0.22,
+          1.25,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "liquid_source",
+      "type": "geo.merge",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {},
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pool",
+            "output": "geometry"
+          },
+          {
+            "node": "blob",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "pillar",
+      "type": "geo.tube",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Obstacle the splash hits (closed collider mesh -> signed distance field).",
+      "params": {
+        "radius": [
+          0.1,
+          0.1
+        ],
+        "height": 0.45,
+        "rows": 1,
+        "columns": 24,
+        "caps": true,
+        "center": [
+          0.15,
+          0.225,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "liquid",
+      "type": "sim.liquid",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "FLIP liquid in a closed 1.6 m tank (open top). resolution = detail / cost (64 = 2.5 cm cells).",
+      "params": {
+        "resolution": 64,
+        "size": [
+          1.6,
+          1.6,
+          1.6
+        ],
+        "center": [
+          0.0,
+          0.8,
+          0.0
+        ],
+        "particles_per_cell": 8,
+        "flip_ratio": 0.95,
+        "friction": 0.1,
+        "separation": 0.5,
+        "seed": 0
+      },
+      "inputs": {
+        "emitter": [
+          {
+            "node": "liquid_source",
+            "output": "geometry"
+          }
+        ],
+        "collider": [
+          {
+            "node": "pillar",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "surface",
+      "type": "geo.particlesurface",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Particles -> smooth level set -> marching cubes. voxel_size sets the triangle count of the VAT.",
+      "params": {
+        "radius_scale": 2.0,
+        "influence": 2.0,
+        "voxel_size": 0.025,
+        "smoothing": 2,
+        "mesh_smoothing": 4,
+        "velocity": true
+      },
+      "inputs": {
+        "particles": [
+          {
+            "node": "liquid",
+            "output": "particles"
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "preview_color",
+      "type": "geo.color",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Viewport tint only (the VAT bakes positions and normals; colour it in the UE material).",
+      "params": {
+        "mode": "constant",
+        "color": [
+          0.35,
+          0.6,
+          0.85,
+          1.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "surface",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "pillar_color",
+      "type": "geo.color",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Viewport only: the obstacle in grey.",
+      "params": {
+        "mode": "constant",
+        "color": [
+          0.45,
+          0.42,
+          0.38,
+          1.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pillar",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "name": "preview",
+      "type": "geo.merge",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Viewport: liquid surface + obstacle.",
+      "params": {},
+      "inputs": {
+        "geometry": [
+          {
+            "node": "preview_color",
+            "output": "geometry"
+          },
+          {
+            "node": "pillar_color",
+            "output": "geometry"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "export_vat",
+      "type": "out.vat",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Fluid VAT: triangle soup with a fixed vertex budget, absolute positions + normals per frame.",
+      "params": {
+        "name": "LiquidSplash",
+        "mode": "fluid",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "position_format": "exr16",
+        "normals": true,
+        "max_width": 4096,
+        "loop": false,
+        "max_triangles": 0,
+        "colors": false
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "surface",
+            "output": "geometry"
+          }
+        ]
+      }
+    }
+  ]
+}

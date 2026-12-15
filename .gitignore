@@ -13,3 +13,6 @@ __pycache__/
 imgui.ini
 .vscode/
 .idea/
+
+# Specifications and research notes are kept locally and are not published.
+/docs/

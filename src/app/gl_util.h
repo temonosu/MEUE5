@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace vfx::app {
 
@@ -23,6 +24,8 @@ public:
     int width() const { return w_; }
     int height() const { return h_; }
     bool valid() const { return id_ != 0; }
+    // Reads the texture back (RGBA8, top row first). False when there is none or GL reports an error.
+    bool readBack(std::vector<uint8_t>& rgba) const;
 
 private:
     unsigned int id_ = 0;

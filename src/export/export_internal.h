@@ -5,6 +5,7 @@
 #include "export/export.h"
 
 #include <cctype>
+#include <functional>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -83,6 +84,11 @@ std::vector<uint8_t> encodePointCacheFrames(const std::vector<GeometryPtr>& fram
 // Dense optical flow a -> b (pyramidal Horn-Schunck on luminance + alpha). The result has one
 // displacement per pixel of `a`, in pixels (x right, y down). Both images must have the same size.
 std::vector<Vec2> opticalFlow(const Image& a, const Image& b, int levels = 4, int iterations = 30, float smoothness = 1.0f);
+// Higher-quality flow for flipbook motion vectors (out.flipbook mv_quality = high, docs/spec/21-quality.md §7):
+// blurred pyramid, bilinear level up-sampling, `warps` re-warps per level, 3x3 median. Same units as
+// opticalFlow; polls `cancelled` between warps.
+std::vector<Vec2> opticalFlowHQ(const Image& a, const Image& b, int levels, int iterations, float smoothness, int warps,
+                                const std::function<bool()>& cancelled);
 
 // Texture metadata shared by texture-writing nodes (§4 of the spec).
 inline json textureMeta(const std::string& assetName, const std::string& node, const Image& img, const std::string& format, int channels,

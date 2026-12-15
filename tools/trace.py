@@ -53,9 +53,9 @@ REQ_RE = re.compile(r"REQ-[A-Z]+-\d{3}")
 TEST_TOKEN_RE = re.compile(r"REQ-([A-Z]+)-(\d+)((?:/\d+)*)(?:\.\.(\d+))?")
 TEST_CASE_RE = re.compile(r'\bTEST_CASE\s*\(\s*"((?:[^"\\]|\\.)*)"')
 MARKER_RE = re.compile(r"検証\s*[:：]\s*(selftest|手動|間接)")
-NODE_RE = re.compile(r"^(?:geo|img|vol|sim|out)\.[a-z0-9_]+$")
+NODE_RE = re.compile(r"^(?:geo|img|vol|sim|out|flow|fx)\.[a-z0-9_]+$")
 IDENT_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-NODE_DOC_RE = re.compile(r"^(0[6-9]|10)-.*\.md$")
+NODE_DOC_RE = re.compile(r"^(0[6-9]|10|1[4-9]|2[0-9])-.*\.md$")
 GENERATED = "traceability.md"
 
 TYPE_MAP = {

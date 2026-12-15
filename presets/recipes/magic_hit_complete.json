@@ -1,0 +1,1044 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Magic Hit (complete effect)",
+    "category": "Effect",
+    "description": "A complete mesh-driven magic hit previewed as the finished effect: a spinning ground magic circle (horizontal sprite) that erodes away, two crossing slash arcs (geo.slash meshes) with scrolling UVs and glowing erosion edges, a scrolling energy pillar with fresnel-faded silhouette, rising swirling motes, an impact flash and a blue point light, with bloom and ACES. Exports the textures, meshes, mote point cache and FX_MagicHit.json; the UE import script builds the layer materials and prints the Niagara assembly steps."
+  },
+  "settings": {
+    "name": "MagicHit",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 47,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "magic_hit_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "circle_tex",
+      "type": "img.shape",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Magic circle: outer ring.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "shape": "ring",
+        "center": [
+          0.5,
+          0.5
+        ],
+        "size": [
+          0.44,
+          0.44
+        ],
+        "thickness": 0.035,
+        "softness": 0.015
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "star_tex",
+      "type": "img.shape",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Magic circle: inner star.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "shape": "star",
+        "sides": 6,
+        "size": [
+          0.36,
+          0.36
+        ],
+        "inner_ratio": 0.55,
+        "thickness": 0.02,
+        "softness": 0.01
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "circle_combine",
+      "type": "img.blend",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Ring + star.",
+      "params": {
+        "mode": "max",
+        "channels": "rgba"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "circle_tex",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "star_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "magic_noise",
+      "type": "img.noise",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Erosion / scroll noise shared by the layers.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "scale": 5,
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "magic_circle",
+      "type": "fx.sprite",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Ground magic circle (horizontal, spinning, erodes away).",
+      "params": {
+        "start_frame": 0,
+        "duration": 44,
+        "position": [
+          0,
+          0.03,
+          0
+        ],
+        "size": 3.4,
+        "facing": "horizontal",
+        "rotation_speed": 60,
+        "blend": "additive",
+        "tint": [
+          0.15,
+          0.5,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.6,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.3
+            },
+            {
+              "pos": 0.15,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.1
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.7,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.6,
+              "value": 0.05
+            },
+            {
+              "pos": 1,
+              "value": 0.9
+            }
+          ]
+        },
+        "erosion_softness": 0.1,
+        "edge_color": [
+          0.5,
+          1.5,
+          4.0,
+          1
+        ],
+        "edge_width": 0.12,
+        "sort_priority": 1
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "circle_combine",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "slash_geo",
+      "type": "geo.slash",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "",
+      "params": {
+        "radius": 1.5,
+        "arc_angle": 220,
+        "width": 0.7,
+        "segments": 48,
+        "rows": 2,
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 7,
+      "name": "slash_a",
+      "type": "fx.mesh",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "First slash arc: UV scroll + erosion.",
+      "params": {
+        "start_frame": 3,
+        "duration": 14,
+        "translate": [
+          0,
+          1.1,
+          0
+        ],
+        "rotate": [
+          18,
+          0,
+          8
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.7
+            },
+            {
+              "pos": 1,
+              "value": 1.25
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.35,
+          0.75,
+          1.0,
+          1.0
+        ],
+        "emissive": 3.0,
+        "uv_scroll": [
+          -2.0,
+          0.0
+        ],
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 0.15
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "edge_color": [
+          1.5,
+          3.0,
+          6.0,
+          1
+        ],
+        "edge_width": 0.1,
+        "erosion_uv_scroll": [
+          -1.0,
+          0.0
+        ],
+        "sort_priority": 3
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "slash_geo",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "slash_b",
+      "type": "fx.mesh",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Second slash arc, crossing the first.",
+      "params": {
+        "start_frame": 7,
+        "duration": 14,
+        "translate": [
+          0,
+          1.3,
+          0
+        ],
+        "rotate": [
+          -22,
+          140,
+          -6
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.8
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.7,
+          0.45,
+          1.0,
+          1.0
+        ],
+        "emissive": 3.0,
+        "uv_scroll": [
+          2.0,
+          0.0
+        ],
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 0.15
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "edge_color": [
+          3.0,
+          1.5,
+          6.0,
+          1
+        ],
+        "edge_width": 0.1,
+        "erosion_uv_scroll": [
+          1.0,
+          0.0
+        ],
+        "sort_priority": 3
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "slash_geo",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "pillar_geo",
+      "type": "geo.tube",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "",
+      "params": {
+        "radius": [
+          0.45,
+          0.2
+        ],
+        "height": 3.2,
+        "rows": 4,
+        "columns": 32,
+        "center": [
+          0,
+          1.6,
+          0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "pillar",
+      "type": "fx.mesh",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "Energy pillar (scrolling, silhouette faded by negative fresnel).",
+      "params": {
+        "start_frame": 2,
+        "duration": 26,
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.2
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.2
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.15,
+          0.45,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.3,
+        "uv_scale": [
+          2,
+          1
+        ],
+        "uv_scroll": [
+          0,
+          -1.5
+        ],
+        "fresnel_power": 1.5,
+        "fresnel_strength": -1.0,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.6,
+              "value": 0.8
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.5,
+              "value": 0.1
+            },
+            {
+              "pos": 1,
+              "value": 0.9
+            }
+          ]
+        },
+        "erosion_uv_scroll": [
+          0,
+          -1.0
+        ],
+        "depth_fade": 0.2,
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pillar_geo",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "mote_sim",
+      "type": "sim.particles",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "Rising, swirling motes.",
+      "params": {
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "rate": 220,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "emitter_shape": "disk",
+        "emitter_size": [
+          1.6,
+          0.05,
+          1.6
+        ],
+        "emitter_center": [
+          0,
+          0.05,
+          0
+        ],
+        "life": [
+          0.6,
+          1.3
+        ],
+        "speed": [
+          0.8,
+          2.4
+        ],
+        "direction": [
+          0,
+          1,
+          0
+        ],
+        "spread": 25,
+        "size": [
+          0.02,
+          0.05
+        ],
+        "gravity": [
+          0,
+          1.0,
+          0
+        ],
+        "drag": 0.6,
+        "turbulence": 1.5,
+        "turbulence_frequency": 1.5,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.2,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "vortex_strength": 2.0
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "motes",
+      "type": "fx.particles",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Motes as soft additive sprites; the layer fades out at the end.",
+      "params": {
+        "start_frame": 0,
+        "duration": 34,
+        "facing": "camera",
+        "blend": "additive",
+        "emissive": 2.5,
+        "size_scale": 1.0,
+        "particle_color": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                0.6,
+                0.85,
+                1.0,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                0.15,
+                0.35,
+                1.0,
+                1
+              ]
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.8,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "points": [
+          {
+            "node": "mote_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "hit_flash",
+      "type": "fx.sprite",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "Impact flash.",
+      "params": {
+        "start_frame": 3,
+        "duration": 6,
+        "position": [
+          0,
+          1.2,
+          0
+        ],
+        "size": 2.0,
+        "blend": "additive",
+        "emissive": 3,
+        "tint": [
+          0.4,
+          0.7,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 1,
+              "value": 1.4
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 14,
+      "name": "hit_light",
+      "type": "fx.light",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Blue light.",
+      "params": {
+        "start_frame": 0,
+        "duration": 30,
+        "position": [
+          0,
+          1.0,
+          0
+        ],
+        "color": [
+          0.4,
+          0.7,
+          1.0,
+          1
+        ],
+        "intensity": 10,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.3
+            },
+            {
+              "pos": 0.12,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 6
+      },
+      "inputs": {}
+    },
+    {
+      "id": 15,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Dark environment, bloom + ACES, preview camera.",
+      "params": {
+        "background": [
+          0.015,
+          0.015,
+          0.03,
+          1
+        ],
+        "background_top": [
+          0.04,
+          0.05,
+          0.09,
+          1
+        ],
+        "ambient": [
+          0.1,
+          0.11,
+          0.16,
+          1
+        ],
+        "sun_intensity": 0.15,
+        "ground_color": [
+          0.1,
+          0.1,
+          0.12,
+          1
+        ],
+        "ground_size": 80,
+        "camera_target": [
+          0,
+          1.1,
+          0
+        ],
+        "camera_yaw": 30,
+        "camera_pitch": 14,
+        "camera_distance": 7,
+        "bloom_intensity": 0.8,
+        "bloom_radius": 0.03
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "magic_hit_fx",
+      "type": "fx.merge",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "The complete effect: view this node.",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "magic_circle",
+            "output": 0
+          },
+          {
+            "node": "pillar",
+            "output": 0
+          },
+          {
+            "node": "slash_a",
+            "output": 0
+          },
+          {
+            "node": "slash_b",
+            "output": 0
+          },
+          {
+            "node": "motes",
+            "output": 0
+          },
+          {
+            "node": "hit_flash",
+            "output": 0
+          },
+          {
+            "node": "hit_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "name": "circle_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        320.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "MagicCircle",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "circle_combine",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "name": "noise_out",
+      "type": "out.texture",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "MagicNoise",
+        "role": "mask",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "magic_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "name": "slash_out",
+      "type": "out.mesh",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "MagicSlash"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "slash_geo",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "pillar_out",
+      "type": "out.mesh",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "MagicPillar"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "pillar_geo",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "name": "motes_out",
+      "type": "out.pointcache",
+      "pos": [
+        440.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "MagicMotes"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "mote_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "magic_effect",
+      "type": "out.effect",
+      "pos": [
+        660.0,
+        480.0
+      ],
+      "comment": "FX_MagicHit.json + materials.",
+      "params": {
+        "name": "MagicHit"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "magic_hit_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

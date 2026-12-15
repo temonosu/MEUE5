@@ -18,6 +18,10 @@ parameter and everything downstream updates.
 - image (`img.*`): float RGBA, linear values. Pixel (0,0) and UV (0,0) are the TOP-LEFT corner.
 - volume (`vol.*`): dense 3D grid, scalar (density) or vector (velocity / force field).
 - `sim.*` nodes are simulations (particles, 2D/3D smoke); `out.*` nodes write files for UE5.
+- `flow.*` nodes structure a graph: `flow.subnet` holds its own inner graph, `flow.repeat` and
+  `flow.foreach` run theirs in a loop, and reusable assets appear as node types `asset.<name>`
+  (`list_assets`). Nodes inside are addressed by path, e.g. `"subnet1/noise1"`; `get_graph {parent}`
+  lists them. See the `subnets` topic.
 
 ## How to work (agents)
 1. `list_recipes` -> `apply_recipe` if a recipe is close to what is wanted; otherwise
@@ -52,7 +56,7 @@ animation into a single threshold (dissolve) map.
   greyscale and pack up to four into one RGBA texture with `img.channelpack`.
 - Vector data in images (flow maps, motion vectors) is stored as RG = 0.5 + 0.5 * v.
 
-Other guide topics: `expressions`, `workflows`, `export`.
+Other guide topics: `expressions`, `workflows`, `subnets`, `export`.
 )MD";
 
 const char* kExpressions = R"MD(# Expressions and snippets (VEXpr)
@@ -91,6 +95,8 @@ if (@ptnum % 2 == 0) { @pscale *= 0.5; }
   an input image. Volume snippets: `@P`, `@ix @iy @iz`, `@density` (scalar) or `@v` (vector).
 - Nodes with a snippet expose spare parameters `a b c d` (float), `va` (vector), `ramp`, `color_ramp`
   for `ch()` / `chramp()` so the look can be tuned without editing code.
+- Inside a subnet, loop or asset `ch("../name")` reads a promoted parameter of the container
+  (`ch("../../name")` two levels up, `ch("../name.y")` one component), in snippets and expressions alike.
 - `int` locals hold whole numbers (stored values are truncated towards zero); arithmetic itself is
   always floating point, so `7 / 2` is 3.5 and `int k = 7 / 2;` is 3.
 - Not supported: user-defined functions, arrays, strings (other than the names given to `ch`,
@@ -99,35 +105,39 @@ if (@ptnum % 2 == 0) { @pscale *= 0.5; }
 ## Functions
 )MD";
 
-const char* kWorkflows = R"MD(# Workflows for common game VFX assets
+// One entry per workflow section, in the order they appear in the guide. To document a new workflow add
+// an entry here; node types written as `prefix.name` are checked against the registry by the tests.
+struct GuideSection {
+    const char* title;
+    const char* body;
+};
+
+const char* kWorkflowsIntro = R"MD(# Workflows for common game VFX assets
 
 Node names below are real node types; call `describe_node_type` for parameters.
+)MD";
 
-## Tileable noise / masks (the base of almost everything)
-`img.noise` (perlin / worley bases, fbm / ridged / billow; tileable) -> shape it with `img.levels`,
+const GuideSection kWorkflowSections[] = {
+    {"Tileable noise / masks (the base of almost everything)", R"MD(`img.noise` (perlin / worley bases, fbm / ridged / billow; tileable) -> shape it with `img.levels`,
 `img.histogramscan`, `img.blend`, `img.noisewarp` / `img.warp` (domain warping gives flame- and
 smoke-like wisps), `img.blur`, `img.polar` (turn horizontal streaks into rings and shockwaves).
 Check seams with `render_preview {tile: 2}`.
-
-## Greyscale + ramp, channel packing
-Keep textures greyscale and colour them in the material, or bake colour with `img.ramp` (gradient map).
+)MD"},
+    {"Greyscale + ramp, channel packing", R"MD(Keep textures greyscale and colour them in the material, or bake colour with `img.ramp` (gradient map).
 Pack up to four masks into one texture with `img.channelpack` and export with
 `out.texture {srgb: false, compression: "masks"}`.
-
-## Dissolve / erosion (threshold) map
-A threshold map stores WHEN each pixel disappears, so one texture gives a full dissolve animation:
+)MD"},
+    {"Dissolve / erosion (threshold) map", R"MD(A threshold map stores WHEN each pixel disappears, so one texture gives a full dissolve animation:
 in UE compare it with a 0..1 parameter. Build it from a static gradient + noise
 (`img.gradient` + `img.blend` + `img.levels`), or bake any animation into one with
 `img.accumulate {mode: "threshold_time"}`. Finish with `img.equalize`: it spreads the values evenly
 over 0..1, so the dissolve progresses at a constant rate (a threshold of 0.3 removes 30% of the area)
 whatever noise the map was built from. Preview with `img.threshold` animating `threshold`.
-
-## Flow map
-`img.flowmap` (vortex, radial, direction, noise, or from a height image). RG = 0.5 + 0.5 * dir.
+)MD"},
+    {"Flow map", R"MD(`img.flowmap` (vortex, radial, direction, noise, or from a height image). RG = 0.5 + 0.5 * dir.
 Export with `out.texture {srgb: false, role: "flow"}`.
-
-## Flipbook (SubUV) texture
-Any animated image network -> `out.flipbook {columns, rows}`. Sources: animated noise networks,
+)MD"},
+    {"Flipbook (SubUV) texture", R"MD(Any animated image network -> `out.flipbook {columns, rows}`. Sources: animated noise networks,
 `sim.smoke2d` (2D smoke / fire: outputs density, velocity, temperature -> colour with `img.ramp`),
 `img.render` (render particles or meshes to sprites), `img.rendervolume` (render `sim.smoke3d`).
 Set the project frame range to columns * rows frames. `loop_blend` makes it loop;
@@ -137,35 +147,156 @@ Simulations step from their `start_frame`, so cooking a late frame in a fresh se
 run up to it. For a flipbook that should already be burning in its first cell, pre-roll the sim:
 `start_frame: "=$FSTART - 30"`. Fast flames need `substeps: 2` or more (banding otherwise), and a
 plume that drifts sideways after a second is cured by a higher `velocity_damping` (about 1.5).
-
-## Six-way lit smoke
-`sim.smoke3d` (or `vol.shape` + `vol.noise` for a static puff) -> two `img.rendervolume` nodes with
+)MD"},
+    {"Six-way lit smoke", R"MD(`sim.smoke3d` (or `vol.shape` + `vol.noise` for a static puff) -> two `img.rendervolume` nodes with
 `output: "sixway_positive"` and `"sixway_negative"` -> `out.flipbook` each. The six light directions
 are blended by the UE material to light the sprite from any direction. Where the opacity is 0 the
 six-way RGB is 1 (fully lit) by construction: an RGB-only preview shows a white box the size of the
 simulation domain, which is correct; judge the result in the RGBA view.
-
-## Effect meshes (slashes, rings, beams, tornados, trails)
-Generators with flow-aligned UVs: `geo.slash`, `geo.disk` (ring / shockwave), `geo.tube` (beam, pillar,
+)MD"},
+    {"Effect meshes (slashes, rings, beams, tornados, trails)", R"MD(Generators with flow-aligned UVs: `geo.slash`, `geo.disk` (ring / shockwave), `geo.tube` (beam, pillar,
 dome with `geo.sphere {v_range}`), `geo.sweep` over a curve (`geo.spiral`, `geo.curve`, `geo.lightning`,
 `geo.circle`, `geo.streamlines`) with `width_ramp` for tapering, `geo.revolve`, `geo.crossplanes`.
 Shape them with `geo.twist`, `geo.bend`, `geo.taper`, `geo.mountain`; write fades with
 `geo.color {mode: "ramp", source: "uv_x"}` (vertex colour + Alpha). Export with `out.mesh`.
 Preview with `render_preview {blend: "additive", texture: "<image node>"}`.
-
-## Particles for Niagara
-`sim.particles` (emission, gravity, drag, turbulence, vortex, vector-field input, ramps over life)
+)MD"},
+    {"External meshes", R"MD(`geo.load` reads OBJ / glTF / GLB / FBX / PLY / STL. Animated glTF/FBX and numbered sequences
+(`mesh.$F4.obj`, `mesh.####.obj`) follow the project frame by default (`follow_frame`); static files cook
+once. Turn `follow_frame` off and set `frame` to freeze a pose. Follow it with `geo.matchsize` to size and
+ground the import.
+)MD"},
+    {"Particles for Niagara", R"MD(`sim.particles` (emission, gravity, drag, turbulence, vortex, vector-field input, ramps over life)
 -> `out.pointcache` (.hbjson for the Houdini Niagara plugin), or render them:
 `img.render {points: "sprites"}` -> `out.flipbook`.
-
-## Vector fields for Niagara
-`vol.curlnoise`, `vol.vortex`, `vol.radial`, combined with `vol.combine` / `vol.math`, or the
+)MD"},
+    {"Vector fields for Niagara", R"MD(`vol.curlnoise`, `vol.vortex`, `vol.radial`, combined with `vol.combine` / `vol.math`, or the
 `velocity` output of `sim.smoke3d` -> `out.vectorfield` (.fga). Visualise with `geo.streamlines`.
-
-## Destruction and vertex animation textures (VAT)
-`geo.voronoifracture` (box-like shapes) -> `geo.explode` (ballistic pieces) -> `out.vat {mode: "rigid"}`.
+)MD"},
+    {"Destruction and vertex animation textures (VAT)", R"MD(`geo.voronoifracture` (box-like shapes) -> `geo.explode` (ballistic pieces, closed form: no simulation)
+-> `out.vat {mode: "rigid"}`.
+Colliding pieces: `geo.voronoifracture` -> `sim.rigidbody` (pieces collide with each other, the ground and
+an optional collider; glue + impulse for progressive breaking) -> `out.vat` in rigid mode; output 1 of
+`sim.rigidbody` (one point per piece with orient, w, active, mass, size) -> `out.pointcache` for Niagara
+mesh particles.
 Deforming meshes with constant topology (waving, morphing: `geo.mountain` with animated offset,
 `geo.blend`) -> `out.vat {mode: "soft"}`.
+)MD"},
+    {"Liquids", R"MD(Splashes and pours: `sim.liquid` (FLIP; `source_shape`, `emit_rate`, `initial_fill`, walls, `ground`) ->
+`geo.particlesurface` (particles to a smooth mesh; `radius`, `voxel_size`, `smoothing`) -> `out.vat {mode: "fluid"}`
+(the triangle count changes every frame). Water surfaces: `sim.ripple` (height waves from drops or points)
+-> `img.normalmap` -> `out.flipbook`. Any mesh to a signed-distance volume: `vol.frommesh`; any volume back to
+a mesh: `geo.isosurface`.
+)MD"},
+    {"Previewing the complete effect", R"MD(Layer the exported pieces the way UE will show them: `fx.sprite` (billboards with a flipbook, erosion,
+`blend`), `fx.particles` (a particle sim as sprites or mesh instances), `fx.mesh` (an effect mesh with UV
+scroll, distortion, fresnel), `fx.light`; offset layers in time with `fx.timeshift`, combine them with
+`fx.merge`, add environment, bloom, tone mapping and camera with `fx.scene`. The viewport plays the scene;
+`img.renderscene` renders it to an image. `out.effect` writes `FX_<name>.json`, and the UE import script
+builds one `M_FX_<effect>_<layer>` material per layer from it (Niagara assembly steps are logged).
+)MD"},
+    {"Quality", R"MD(Fire and explosions: `sim.smoke3d {combustion: true}` with `source_fuel`, `burn_rate`, `heat_output`,
+`soot_output`, `advection: "maccormack"`; add small-scale detail with `vol.upres`. Rendering:
+`img.rendervolume` with `multi_scatter`, `emission_mode: "blackbody"` and `detail_amount`. Post:
+`img.bloom`, `img.tonemap`, `img.grade`. Flipbooks: `out.flipbook` with `supersample` (anti-aliasing),
+`fit_to_content` (crop to the visible area), `edge_padding` (no dark halos), `mv_quality: "high"`.
+)MD"},
+    {"GPU renderer", R"MD(`set_renderer {backend: "cpu" | "gpu" | "auto"}` chooses the renderer for previews, the viewport and
+the render nodes (CLI: `--renderer`, environment VFXTOOL_RENDERER). The CPU renderer is the deterministic
+reference; the GPU one is much faster for volumes and effect scenes. Without a usable GPU it falls back to
+the CPU and results carry a `renderer_note` saying why.
+)MD"},
+    {"Reusable building blocks and per-piece work", R"MD(Wrap a group of nodes that belongs together with `collapse_nodes`, expose its controls with
+`promote_param` and keep it for other projects with `save_asset` (it becomes `asset.<name>`).
+Built-in assets: `asset.wispy_noise`, `asset.radial_ring_mask` (image generators),
+`asset.scatter_copy` (copies an instance over a surface), `asset.erode_trail` (smear loop).
+To treat every fracture piece or every connected part separately (own UVs, own pivot, a value that
+depends on the piece number), put the nodes into a `flow.foreach`; iterative build-up (growth,
+erosion, trails) is a `flow.repeat`. Details and examples: guide topic `subnets`.
+)MD"},
+};
+
+const char* kSubnets = R"MD(# Subnets, assets and loops
+
+Four node types contain a graph of their own (they are "containers"):
+`flow.subnet` (a group), `flow.repeat` and `flow.foreach` (loops), and asset instances `asset.<name>`.
+
+## Addressing
+- A node inside a container is named by its path from the top: `"ring_fx/noise1"`,
+  `"ring_fx/inner_loop/blur1"`. Paths work wherever a node is expected (`set_params`, `connect`,
+  `inspect_node`, `render_preview`, `delete_nodes` ...). Numeric ids are unique in the whole project.
+- `get_graph` lists a container as ONE node with a `subnet` summary. `get_graph {parent: "ring_fx"}`
+  lists the nodes inside. `create_node` and every `edit_graph` operation take `parent` too; plain node
+  names then refer to that inner graph.
+- Connections never cross a container's boundary. Data enters through an input node inside
+  (`flow.input_geo`, `flow.input_image`, `flow.input_volume`, `flow.input_scene`) and leaves through an
+  output node (`flow.output_geo`, `flow.output_image`, `flow.output_volume`, `flow.output_scene`). Each
+  of them is one port of the container; the node's name is the port's name and `index` its position.
+
+## Making and editing a subnet
+- Easiest: build the nodes flat, then `collapse_nodes {nodes: ["blur1", "levels1"], name: "soften"}`.
+  Everything is rewired and the result does not change. `expand_subnet` is the reverse.
+- From scratch: `create_node {type: "flow.subnet", name: "fx"}`, then
+  `edit_interface {node: "fx", inputs: [{name: "image", type: "image"}], outputs: [{name: "result", type: "image"}]}`,
+  then create the inner nodes with `parent: "fx"` and connect them to the nodes `image` and `result`.
+- Parameters: `promote_param {node: "soften/blur1", param: "radius"}` puts the parameter on the
+  container with the same range, help and current value; set it with
+  `set_params {node: "soften", params: {radius: 8}}`. `edit_interface` adds, renames, removes and
+  reorders promoted parameters and ports.
+- How inner nodes read a promoted parameter: numeric values with the expression `ch("../name")`
+  (one component of a vector: `ch("../name.x")`; two levels up: `ch("../../name")`), other types
+  (menus, strings, ramps, bools) with the value `{"link": "../name"}`. Snippets (wrangle code) read
+  them the same way: `@P.y += ch("../amount");`.
+- An error inside is reported on the container as `error in 'container/inner': message`; inspect the
+  inner node by path to look at intermediate results.
+
+## Assets (reusable containers)
+- `save_asset {node: "soften", name: "soften", description: "...", category: "Image/Filter"}` writes
+  `soften.vfxasset` (inner graph, ports, promoted parameters; their current values become the
+  defaults). From then on `asset.soften` is a node type in every project: it shows up in
+  `list_node_types`, `describe_node_type {type: "asset.soften"}` gives its parameters, and
+  `create_node {type: "asset.soften"}` makes an instance. `list_assets` shows all assets and where
+  they come from; `install_asset {path}` adds a .vfxasset file somebody else made.
+- Where assets live (first match wins): `assets/` next to the project file (`scope: "project"`), the
+  directories in the environment variable VFXTOOL_ASSET_PATH, the user's asset directory (default
+  scope), built-in assets.
+- Instances are locked: use their promoted parameters, look inside with `get_graph {parent}`, but the
+  inner graph cannot be edited. `unlock_asset {node}` gives one instance its own editable copy; after
+  editing, `save_asset {node}` writes the change back (every locked instance in the project follows)
+  or `update_asset {node, revert: true}` throws the edits away.
+- A project embeds the definitions it uses, so it opens and cooks without the asset files and does
+  not change when an asset is updated elsewhere. `list_assets` reports `differs_from_library` when a
+  newer definition exists; `update_asset {name}` adopts it (values and connections that still match by
+  name and type are kept, the rest is listed under `dropped`).
+- Built-in: `asset.wispy_noise`, `asset.radial_ring_mask`, `asset.scatter_copy`, `asset.erode_trail`.
+  Recipes `asset_magic_ring` and `foreach_shatter_pieces` show assets and a loop in use.
+
+## Loops
+- `flow.repeat {iterations}` runs its inner graph several times with feedback: input port k and
+  output port k of the same data type form a pair - the first pass reads the outer input, every
+  later pass reads what the previous pass put into the paired output. The result is the last pass.
+  Inputs without a pair give the same outer data every pass. Use it for growth, erosion, smear
+  and other build-up effects (`asset.erode_trail` is one).
+- `flow.foreach` runs its inner graph once per piece of a geometry and gathers the results.
+  `method`: `attribute` (one pass per value of an int or string attribute, default `piece` as written
+  by `geo.voronoifracture`), `connected` (per connected part), `point` (per point), `number` (`count`
+  passes, no piece input). The first `flow.input_geo` inside yields the current piece. `gather`:
+  `merge` (geometry is merged; images and volumes are combined with `combine`: add, max, min,
+  average, multiply, over) or `feedback` (like `flow.repeat`).
+- Quick way to make one: build the per-piece chain flat on the whole geometry, then
+  `collapse_nodes {nodes: [...], type: "flow.foreach"}`.
+- Inside a loop, expressions and snippets can use `$ITER` (pass number from 0), `$NUMITER` (number
+  of passes) and `$VALUE` (the piece's attribute value; the point number for `point`), e.g.
+  `{"rotate": [0, "=$ITER * 30", 0]}` or `{"seed": "=$VALUE"}`. Bounding-box based nodes
+  (`geo.matchsize`, `geo.uvproject`, `geo.color` with a bbox source) work on the single piece.
+- Looking at one pass: `inspect_node {node: "loop1/blur1", iteration: 3}` (also `render_preview`,
+  `get_geometry_data`, `sample_image`); nested loops take an array, outermost first. Default: pass 0.
+- Cost: inner nodes that do not depend on the pass (no piece, feedback or loop variable upstream)
+  cook once for the whole loop, and an unchanged loop is a cache hit. `max_iterations` (default 1000)
+  stops runaway loops before they start. A simulation node cannot depend on the pass: simulate
+  outside the loop and process the result inside.
+- The parameter `loop` of an input node overrides its role: `input` (outer data every pass),
+  `feedback`, `piece`; `auto` (default) picks as described above.
 )MD";
 
 const char* kExport = R"MD(# Exporting to Unreal Engine 5
@@ -181,12 +312,17 @@ directory together with `export_manifest.json` and `import_to_unreal.py`.
 | `out.vat` | position / normal / rotation textures + SM_<name>_VAT.glb + .json + .ush | Vertex animation set |
 | `out.vectorfield` | VF_<name>.fga | Vector Field (Niagara "Sample Vector Field") |
 | `out.pointcache` | PC_<name>.hbjson | Houdini Niagara point cache |
+| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log |
 
 Texture settings that matter:
 - `srgb: true` only for colour; masks, flow maps, normal maps and other data use `srgb: false`.
 - `compression`: `default` (colour), `masks` (packed linear channels), `grayscale`, `normalmap`,
   `hdr` (float data), `vector_displacement`, `bc7`.
 - Flipbooks: SubUV cells are ordered row by row from the top-left, exactly as Niagara / Cascade expect.
+- Flipbook quality options are applied by the import script where UE can: `premultiply` -> the sprite
+  material blends as alpha composite, `emissive_scale` -> its EmissiveScale parameter. Crop
+  (`fit_to_content`) and `timing: "adaptive"` need Niagara settings; the script writes the steps as
+  `notes` into import_result.json.
 
 Importing: in the Unreal Editor enable the "Python Editor Script Plugin", then run in the Output Log
 `py "<export dir>/import_to_unreal.py"`. Assets are created under the project's `ue_content_path`
@@ -203,6 +339,7 @@ const std::vector<std::pair<std::string, std::string>>& Session::guideTopics() {
         {"overview", "Overview: data model, conventions, how to work"},
         {"expressions", "Expression and snippet language (VEXpr)"},
         {"workflows", "Workflows for common game VFX assets"},
+        {"subnets", "Subnets, reusable assets, repeat and for-each loops"},
         {"export", "Exporting to Unreal Engine 5"},
     };
     return topics;
@@ -210,7 +347,12 @@ const std::vector<std::pair<std::string, std::string>>& Session::guideTopics() {
 
 std::string Session::guide(const std::string& topic) {
     if (topic == "overview") return kOverview;
-    if (topic == "workflows") return kWorkflows;
+    if (topic == "workflows") {
+        std::string text = kWorkflowsIntro;
+        for (const GuideSection& sec : kWorkflowSections) text += std::string("\n## ") + sec.title + "\n" + sec.body;
+        return text;
+    }
+    if (topic == "subnets") return kSubnets;
     if (topic == "export") return kExport;
     if (topic == "expressions") {
         std::string text = kExpressions;
@@ -227,7 +369,7 @@ std::string Session::guide(const std::string& topic) {
                 "`curlnoise(p)` (vector), `rand(seed)` (0..1, deterministic), `length`, `normalize`, `dot`, `cross`, `hsvtorgb`.\n";
         return text;
     }
-    throw CommandError("unknown guide topic '" + topic + "' (topics: overview, expressions, workflows, export)");
+    throw CommandError("unknown guide topic '" + topic + "' (topics: overview, expressions, workflows, subnets, export)");
 }
 
 std::string Session::serverInstructions() {
@@ -235,8 +377,10 @@ std::string Session::serverInstructions() {
     return "VFXTool: procedural VFX authoring for Unreal Engine 5 (Houdini-style node graph for textures, flipbooks, effect meshes, "
            "particles, vector fields). Workflow: list_recipes/apply_recipe or list_node_types + describe_node_type -> build with "
            "edit_graph -> check with inspect_node and render_preview -> add out.* nodes -> export_assets. Call get_guide "
-           "(topics: overview, expressions, workflows, export) before building something non-trivial. Parameters accept "
-           "expressions written as \"=expr\" ($F frame, $T seconds). Images: (0,0) is top-left, linear RGBA. Geometry: metres, Y-up.";
+           "(topics: overview, expressions, workflows, subnets, export) before building something non-trivial. Parameters accept "
+           "expressions written as \"=expr\" ($F frame, $T seconds). Images: (0,0) is top-left, linear RGBA. Geometry: metres, Y-up. "
+           "Subnets, loops (flow.repeat, flow.foreach) and reusable assets (asset.<name>, list_assets) contain inner graphs: "
+           "address inner nodes by path (\"subnet1/noise1\") and list them with get_graph {parent}.";
 }
 
 } // namespace vfx

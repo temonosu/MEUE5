@@ -68,5 +68,62 @@ NodeTypeDef makeRender() {
 }
 VFX_REGISTER_NODE(makeRender);
 
+// img.renderscene — renders a complete effect (Scene) to an image. Spec: docs/spec/19-effect-preview.md (REQ-FX-028)
+void cookRenderScene(CookContext& ctx) {
+    ScenePtr scene = ctx.scene(0);
+    SceneRenderOptions o;
+    o.width = clampT(ctx.i("width"), 1, 8192);
+    o.height = clampT(ctx.i("height"), 1, 8192);
+    o.supersample = clampT(ctx.i("supersample"), 1, 2);
+    o.applyPost = ctx.b("post");
+    o.overrideBackground = ctx.b("override_background");
+    o.background = ctx.v4("background");
+    const float aspect = (float)o.width / (float)o.height;
+    if (ctx.menuIs("camera", "scene") && scene->camera.valid) {
+        o.autoFrame = true;
+        o.useSceneCamera = true;
+        o.camera.ortho = ctx.menuIs("projection", "orthographic");
+    } else {
+        // "scene" without a camera suggestion falls back to auto framing.
+        o.camera = renderCameraFromParams(ctx, sceneRenderBounds(*scene), aspect);
+        if (ctx.menuIs("camera", "scene")) o.camera = Camera::framing(sceneRenderBounds(*scene), o.camera, aspect, clampT(ctx.f("margin"), 0.5f, 4.0f));
+        o.autoFrame = false;
+    }
+    if (ctx.cancelled()) ctx.fail("cancelled");
+    ctx.setOutput(renderScene(*scene, o));
+}
+
+NodeTypeDef makeRenderScene() {
+    NodeTypeDef d;
+    d.name = "img.renderscene";
+    d.label = "Render Scene";
+    d.category = "Image/Render";
+    d.description =
+        "Renders a complete effect (an fx.* scene: sprites, meshes, particles and lights with their VFX materials, ground, bloom and "
+        "tone mapping) to an RGBA image, so a composed effect can be checked frame by frame, compared, or baked into a flipbook with "
+        "out.flipbook (use a transparent background, camera = manual and post off for baking).";
+    d.inputs = {sceneIn()};
+    d.outputs = {imageOut()};
+    d.params = renderCameraParams();
+    for (ParamDef& p : d.params)
+        if (p.name == "camera") {
+            p.menu = {"scene", "auto", "manual"};
+            p.defString = "scene";
+            p.help = "scene: the camera suggested by fx.scene (auto framing when the scene has none); auto: frame the bounds of the "
+                     "current frame (yaw, pitch, fov, projection used); manual: target and distance as given. Use scene or manual for "
+                     "animations so the camera does not jump between frames.";
+        }
+    for (ParamDef p : {
+             P::Bool("post", true).tip("Apply the scene's exposure, bloom and tone mapping (off: linear HDR, e.g. for baking)."),
+             P::Bool("override_background", false).tip("Replace the scene background with `background` (no gradient)."),
+             P::Color("background", 0, 0, 0, 0).tip("Background when override_background is on; alpha 0 = transparent (alpha = coverage)."),
+             P::Int("supersample", 2).hardRange(1, 2).tip("1 = off, 2 = 2x2 supersampling (anti-aliased edges)."),
+         })
+        d.params.push_back(std::move(p));
+    d.cook = cookRenderScene;
+    return d;
+}
+VFX_REGISTER_NODE(makeRenderScene);
+
 } // namespace
 } // namespace vfx

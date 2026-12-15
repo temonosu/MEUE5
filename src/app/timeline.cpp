@@ -1,6 +1,7 @@
 // Timeline strip (REQ-GUI-005): play / stop (Space), first / last, step (Left / Right), frame slider over
-// the project range, current frame field, range + fps editing, loop. Playback is real-time based but
-// never skips frames: when cooking is slower than the fps, frames are shown one after another.
+// the project range, current frame field, range + fps editing, play mode (loop / once / ping-pong) and
+// speed (REQ-GUI-014). Playback is real-time based but never skips frames: when cooking is slower than
+// the fps, frames are shown one after another.
 #include "app/app.h"
 
 #include <imgui.h>
@@ -16,24 +17,51 @@ namespace {
 // Frames the Timeline fields accept. The project range is an int and the session frame a double; every
 // loop and difference below is computed in 64 bits / doubles so that no range can overflow.
 constexpr int kFrameLimit = 1000000;
+constexpr float kSpeeds[] = {0.25f, 0.5f, 1.0f, 1.5f, 2.0f};
 } // namespace
+
+double App::playInterval() const {
+    const double fps = session_.graph().settings.fps > 0 ? session_.graph().settings.fps : 30.0;
+    return 1.0 / (fps * std::clamp((double)playSpeed_, 0.05, 16.0));
+}
+
+void App::setPlaying(bool on) {
+    if (on && !playing_) {
+        // Once / ping-pong started on the last frame: start over / head back instead of stopping at once.
+        const ProjectSettings& st = session_.graph().settings;
+        if (playMode_ == PlayMode::Once && session_.frame() >= st.frameEnd) session_.setFrame(st.frameStart);
+        if (playMode_ != PlayMode::PingPong) playDir_ = 1;
+    }
+    playing_ = on;
+    nextFrameTime_ = nowSeconds();
+}
 
 void App::tickPlayback() {
     if (!playing_) return;
     const ProjectSettings& st = session_.graph().settings;
     const double now = nowSeconds();
     if (now < nextFrameTime_) return;
-    const double fps = st.fps > 0 ? st.fps : 30.0;
-    double f = std::floor(session_.frame()) + 1;
-    if (f > st.frameEnd) {
-        if (loop_) f = st.frameStart;
-        else {
-            f = st.frameEnd;
-            playing_ = false;
+    if (playMode_ != PlayMode::PingPong) playDir_ = 1;
+    double f = playDir_ > 0 ? std::floor(session_.frame()) + 1 : std::ceil(session_.frame()) - 1;
+    if (st.frameEnd <= st.frameStart) f = st.frameStart;
+    else if (f > st.frameEnd) {
+        switch (playMode_) {
+            case PlayMode::Loop: f = st.frameStart; break;
+            case PlayMode::Once:
+                f = st.frameEnd;
+                playing_ = false;
+                break;
+            case PlayMode::PingPong:
+                playDir_ = -1;
+                f = std::max<double>(st.frameStart, (double)st.frameEnd - 1);
+                break;
         }
+    } else if (f < st.frameStart) { // (ping-pong heading back)
+        playDir_ = 1;
+        f = std::min<double>(st.frameEnd, (double)st.frameStart + 1);
     }
     session_.setFrame(f);
-    nextFrameTime_ += 1.0 / fps;
+    nextFrameTime_ += playInterval();
     if (nextFrameTime_ < now) nextFrameTime_ = now; // slow cook: continue from now, frame by frame
 }
 
@@ -58,10 +86,7 @@ void App::drawTimeline() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Previous frame (Left)");
     ImGui::SameLine(0, 3);
     ImGui::PushStyleColor(ImGuiCol_Button, playing_ ? ImVec4(0.55f, 0.32f, 0.20f, 1) : ImVec4(0.20f, 0.42f, 0.28f, 1));
-    if (recButton("tl:play", playing_ ? "Stop" : "Play", ImVec2(bw * 2.2f, 0))) {
-        playing_ = !playing_;
-        nextFrameTime_ = nowSeconds();
-    }
+    if (recButton("tl:play", playing_ ? "Stop" : "Play", ImVec2(bw * 2.2f, 0))) setPlaying(!playing_);
     ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play / stop (Space)");
     ImGui::SameLine(0, 3);
@@ -71,7 +96,35 @@ void App::drawTimeline() {
     if (ImGui::Button(">|", ImVec2(bw, 0))) session_.setFrame(f1);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Last frame (End)");
     ImGui::SameLine();
-    ImGui::Checkbox("Loop", &loop_);
+    {
+        const char* modes[] = {"Loop", "Once", "Ping-pong"};
+        int m = (int)playMode_;
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("Ping-pong").x + ImGui::GetFrameHeight() + 12);
+        if (ImGui::BeginCombo("##playmode", modes[m])) {
+            for (int k = 0; k < 3; ++k)
+                if (recSelectable(std::string("tl:mode:") + modes[k], modes[k], k == m)) playMode_ = (PlayMode)k;
+            ImGui::EndCombo();
+        }
+        testRecord("tl:mode");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play mode: loop, stop at the end, or play back and forth");
+        ImGui::SameLine(0, 3);
+        char cur[16];
+        std::snprintf(cur, sizeof(cur), "%gx", playSpeed_);
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("0.25x").x + ImGui::GetFrameHeight() + 12);
+        if (ImGui::BeginCombo("##speed", cur)) {
+            for (float sp : kSpeeds) {
+                char lb[16];
+                std::snprintf(lb, sizeof(lb), "%gx", sp);
+                if (recSelectable(std::string("tl:speed:") + lb, lb, sp == playSpeed_)) {
+                    playSpeed_ = sp;
+                    nextFrameTime_ = std::min(nextFrameTime_, nowSeconds() + playInterval());
+                }
+            }
+            ImGui::EndCombo();
+        }
+        testRecord("tl:speed");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playback speed (%.1f fps)", 1.0 / playInterval());
+    }
 
     // right-hand controls: frame field, range, fps
     const float fieldW = 58.0f;

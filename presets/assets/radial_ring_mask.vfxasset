@@ -1,0 +1,209 @@
+{
+  "vfxtool": "asset",
+  "version": 1,
+  "name": "radial_ring_mask",
+  "label": "Radial Ring Mask",
+  "category": "Image/Generate",
+  "description": "Ring-shaped mask with a soft edge and optional noise distortion, centred in the image: the base of shockwaves, magic circles, portals and impact rings.",
+  "asset_version": "1.0",
+  "kind": "flow.subnet",
+  "params": {
+    "size": 512,
+    "radius": 0.32,
+    "thickness": 0.05,
+    "softness": 0.03,
+    "distortion": 0.02,
+    "distortion_scale": 5.0,
+    "seed": 0
+  },
+  "interface": {
+    "params": [
+      {
+        "name": "size",
+        "label": "Size",
+        "type": "int",
+        "default": 512,
+        "min": 16.0,
+        "max": 4096.0,
+        "hard_min": true,
+        "hard_max": true,
+        "help": "Width and height of the image in pixels."
+      },
+      {
+        "name": "radius",
+        "label": "Radius",
+        "type": "float",
+        "default": 0.32,
+        "min": 0.0,
+        "max": 0.5,
+        "hard_min": true,
+        "help": "Radius of the middle of the ring in UV units (0.5 would touch the image border)."
+      },
+      {
+        "name": "thickness",
+        "label": "Thickness",
+        "type": "float",
+        "default": 0.05,
+        "min": 0.001,
+        "max": 0.5,
+        "hard_min": true,
+        "help": "Width of the ring in UV units."
+      },
+      {
+        "name": "softness",
+        "label": "Softness",
+        "type": "float",
+        "default": 0.03,
+        "min": 0.0,
+        "max": 0.25,
+        "hard_min": true,
+        "help": "Width of the soft edge on both sides of the ring in UV units. 0 gives a hard edge."
+      },
+      {
+        "name": "distortion",
+        "label": "Distortion",
+        "type": "float",
+        "default": 0.02,
+        "min": 0.0,
+        "max": 0.2,
+        "hard_min": true,
+        "help": "How far noise pushes the ring out of round, in UV units. 0 gives a perfect circle."
+      },
+      {
+        "name": "distortion_scale",
+        "label": "Distortion Scale",
+        "type": "float",
+        "default": 5.0,
+        "min": 1.0,
+        "max": 32.0,
+        "hard_min": true,
+        "help": "Noise cells across the image: low values give large wobbles, high values fine ripples."
+      },
+      {
+        "name": "seed",
+        "label": "Seed",
+        "type": "int",
+        "default": 0,
+        "min": 0.0,
+        "max": 1000.0,
+        "help": "Random seed of the distortion."
+      }
+    ]
+  },
+  "subgraph": {
+    "display_node": "mask",
+    "nodes": [
+      {
+        "id": 2,
+        "name": "ring",
+        "type": "img.shape",
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "params": {
+          "width": {
+            "expr": "ch(\"../size\")"
+          },
+          "height": {
+            "expr": "ch(\"../size\")"
+          },
+          "shape": "ring",
+          "center": [
+            0.5,
+            0.5
+          ],
+          "size": [
+            {
+              "expr": "ch(\"../radius\")"
+            },
+            {
+              "expr": "ch(\"../radius\")"
+            }
+          ],
+          "softness": {
+            "expr": "ch(\"../softness\")"
+          },
+          "thickness": {
+            "expr": "ch(\"../thickness\")"
+          },
+          "sides": 5,
+          "inner_ratio": 0.5,
+          "corner_radius": 0.1,
+          "rotation": 0.0,
+          "falloff_ramp": {
+            "interp": "linear",
+            "keys": [
+              {
+                "pos": 0.0,
+                "value": 0.0
+              },
+              {
+                "pos": 1.0,
+                "value": 1.0
+              }
+            ]
+          }
+        },
+        "inputs": {}
+      },
+      {
+        "id": 3,
+        "name": "wobble",
+        "type": "img.noisewarp",
+        "pos": [
+          220.0,
+          0.0
+        ],
+        "params": {
+          "strength": {
+            "expr": "ch(\"../distortion\")"
+          },
+          "scale": {
+            "expr": "ch(\"../distortion_scale\")"
+          },
+          "octaves": 3,
+          "offset": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "seed": {
+            "expr": "ch(\"../seed\")"
+          },
+          "tileable": true
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "ring",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 4,
+        "name": "mask",
+        "type": "flow.output_image",
+        "pos": [
+          440.0,
+          0.0
+        ],
+        "params": {
+          "index": 0,
+          "description": "White ring on black; alpha follows the ring."
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "wobble",
+              "output": "image"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "assets": {}
+}

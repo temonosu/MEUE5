@@ -65,6 +65,9 @@ struct ParamValue {
     std::string expr[4]; // per-component expression source; empty = use v[]
     std::string s;       // String / Code / File / Menu item
     Ramp ramp;
+    // Non-empty: the value follows a parameter of an enclosing container ("../name", "../../name") and
+    // the fields above are ignored while it is set. See docs/spec/16-subnets-assets-loops.md §3.4.
+    std::string link;
 
     bool hasExpr() const { return !expr[0].empty() || !expr[1].empty() || !expr[2].empty() || !expr[3].empty(); }
     void hash(const ParamDef& def, Hasher& h) const;
@@ -77,11 +80,18 @@ ParamValue paramDefault(const ParamDef& def);
 //   Vec2/3/4/Color : [c0, c1, ...] where each component is a number | {"expr":"..."} | "=expr"
 //   String/Code/File : string;  Menu : item string (or item index)
 //   Ramp/ColorRamp : {"interp":"linear|constant|smooth","keys":[{"pos":p,"value":v}]}
+//   any type       : {"link":"../name"} follows a parameter of the enclosing container
 json paramToJson(const ParamDef& def, const ParamValue& v);
 // Throws std::runtime_error with a message that names the expected form.
 void paramFromJson(const ParamDef& def, const json& j, ParamValue& out);
-// JSON description of a definition (for list/describe node type).
-json paramDefToJson(const ParamDef& def);
+// JSON description of a definition (for list/describe node type). `full` adds what is needed to rebuild
+// the definition with paramDefFromJson (ranges of vector parameters).
+json paramDefToJson(const ParamDef& def, bool full = false);
+// Inverse of paramDefToJson: {"name", "type", "label"?, "default"?, "min"?, "max"?, "hard_min"?,
+// "hard_max"?, "items"? (menu), "help"?, "visible_when"?}. Throws std::runtime_error naming the problem.
+ParamDef paramDefFromJson(const json& j);
+// True when `name` can be a parameter (and node) name: letters, digits and '_', not starting with a digit.
+bool validIdentifier(std::string_view name);
 
 // Parameters of one node evaluated at one frame (expressions resolved).
 class EvalParams {

@@ -1,0 +1,264 @@
+{
+  "vfxtool": "asset",
+  "version": 1,
+  "name": "scatter_copy",
+  "label": "Scatter Copy",
+  "category": "Geometry/Generate",
+  "description": "Scatters copies of the instance geometry over a surface with random size and rotation: debris on the ground, crystals on a rock, leaves, spikes. Point count = count x points of the instance.",
+  "asset_version": "1.0",
+  "kind": "flow.subnet",
+  "params": {
+    "count": 100,
+    "seed": 0,
+    "scale_min": 0.5,
+    "scale_max": 1.0,
+    "rotation_random": 1.0,
+    "align_to_normal": true
+  },
+  "interface": {
+    "params": [
+      {
+        "name": "count",
+        "label": "Count",
+        "type": "int",
+        "default": 100,
+        "min": 0.0,
+        "max": 10000.0,
+        "hard_min": true,
+        "help": "Number of copies scattered over the surface."
+      },
+      {
+        "name": "seed",
+        "label": "Seed",
+        "type": "int",
+        "default": 0,
+        "min": 0.0,
+        "max": 1000.0,
+        "help": "Random seed of positions, sizes and rotations."
+      },
+      {
+        "name": "scale_min",
+        "label": "Scale Min",
+        "type": "float",
+        "default": 0.5,
+        "min": 0.0,
+        "max": 4.0,
+        "hard_min": true,
+        "help": "Smallest uniform scale of a copy."
+      },
+      {
+        "name": "scale_max",
+        "label": "Scale Max",
+        "type": "float",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 4.0,
+        "hard_min": true,
+        "help": "Largest uniform scale of a copy."
+      },
+      {
+        "name": "rotation_random",
+        "label": "Rotation Random",
+        "type": "float",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0,
+        "hard_min": true,
+        "hard_max": true,
+        "help": "Random spin of each copy around its up axis: 0 = all copies face the same way, 1 = any angle."
+      },
+      {
+        "name": "align_to_normal",
+        "label": "Align to Normal",
+        "type": "bool",
+        "default": true,
+        "help": "On: the +Y axis of each copy follows the surface normal. Off: copies stay upright."
+      }
+    ]
+  },
+  "subgraph": {
+    "display_node": "geometry",
+    "nodes": [
+      {
+        "id": 2,
+        "name": "instance",
+        "type": "flow.input_geo",
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "params": {
+          "index": 0,
+          "optional": false,
+          "loop": "auto",
+          "description": "The geometry to copy (built around the origin, +Y up)."
+        },
+        "inputs": {}
+      },
+      {
+        "id": 3,
+        "name": "surface",
+        "type": "flow.input_geo",
+        "pos": [
+          0.0,
+          120.0
+        ],
+        "params": {
+          "index": 1,
+          "optional": false,
+          "loop": "auto",
+          "description": "Polygons the copies are scattered on."
+        },
+        "inputs": {}
+      },
+      {
+        "id": 4,
+        "name": "geometry",
+        "type": "flow.output_geo",
+        "pos": [
+          880.0,
+          60.0
+        ],
+        "params": {
+          "index": 0,
+          "description": "All copies in one geometry, with int copynum per point."
+        },
+        "inputs": {
+          "geometry": [
+            {
+              "node": "copy",
+              "output": "geometry"
+            }
+          ]
+        }
+      },
+      {
+        "id": 5,
+        "name": "points",
+        "type": "geo.scatter",
+        "pos": [
+          220.0,
+          120.0
+        ],
+        "params": {
+          "count": {
+            "expr": "ch(\"../count\")"
+          },
+          "seed": {
+            "expr": "ch(\"../seed\")"
+          },
+          "density_attribute": ""
+        },
+        "inputs": {
+          "geometry": [
+            {
+              "node": "surface",
+              "output": "geometry"
+            }
+          ]
+        }
+      },
+      {
+        "id": 6,
+        "name": "randomize",
+        "type": "geo.wrangle",
+        "pos": [
+          440.0,
+          120.0
+        ],
+        "comment": "Per point: pscale between scale_min and scale_max, and an up vector that spins the copy around its normal.",
+        "params": {
+          "run_over": "points",
+          "code": "float s = ch(\"../seed\") * 13.37;\n@pscale = fit01(rand(@ptnum * 3 + 1 + s), ch(\"../scale_min\"), ch(\"../scale_max\"));\nif (ch(\"../align_to_normal\") < 0.5) { @N = set(0, 1, 0); }\nvector n = normalize(@N);\nvector t = cross(n, set(0, 1, 0));\nif (length(t) < 0.001) { t = set(1, 0, 0); }\nt = normalize(t);\nvector bt = cross(n, t);\nfloat ang = (rand(@ptnum * 3 + 2 + s) - 0.5) * 6.2831853 * ch(\"../rotation_random\");\nv@up = t * cos(ang) + bt * sin(ang);\n",
+          "a": 0.0,
+          "b": 0.0,
+          "c": 0.0,
+          "d": 0.0,
+          "va": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "vb": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "ramp": {
+            "interp": "linear",
+            "keys": [
+              {
+                "pos": 0.0,
+                "value": 0.0
+              },
+              {
+                "pos": 1.0,
+                "value": 1.0
+              }
+            ]
+          },
+          "color_ramp": {
+            "interp": "linear",
+            "keys": [
+              {
+                "pos": 0.0,
+                "value": [
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0
+                ]
+              },
+              {
+                "pos": 1.0,
+                "value": [
+                  1.0,
+                  1.0,
+                  1.0,
+                  1.0
+                ]
+              }
+            ]
+          }
+        },
+        "inputs": {
+          "geometry": [
+            {
+              "node": "points",
+              "output": "geometry"
+            }
+          ]
+        }
+      },
+      {
+        "id": 7,
+        "name": "copy",
+        "type": "geo.copytopoints",
+        "pos": [
+          660.0,
+          60.0
+        ],
+        "params": {
+          "use_pscale": true,
+          "use_orientation": true,
+          "transfer": ""
+        },
+        "inputs": {
+          "geometry": [
+            {
+              "node": "instance",
+              "output": "geometry"
+            }
+          ],
+          "points": [
+            {
+              "node": "randomize",
+              "output": "geometry"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "assets": {}
+}

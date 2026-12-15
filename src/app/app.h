@@ -5,6 +5,7 @@
 #include "app/gl_util.h"
 #include "app/mcp_host.h"
 #include "app/test_hooks.h"
+#include "render/render.h"
 #include "session/session.h"
 
 #include <imgui.h>
@@ -23,6 +24,8 @@ struct GLFWwindow;
 namespace vfx::app {
 
 // ---------------------------------------------------------------- colours / theme (theme.cpp)
+// Every data type a port can carry, in legend order.
+inline constexpr DataType kDataTypes[] = {DataType::Geometry, DataType::Image, DataType::Volume, DataType::Scene};
 ImU32 dataTypeColor(DataType t, float alpha = 1.0f);
 ImVec4 dataTypeColorV(DataType t);
 void applyTheme();
@@ -69,8 +72,23 @@ struct Options {
     int width = 1600, height = 1000;
     bool selftest = false;
     std::string selftestDir;
+    RenderBackend renderer = RenderBackend::Auto; // --renderer / VFXTOOL_RENDERER (REQ-GUI-013)
+    bool rendererGiven = false;                   // set by --renderer or VFXTOOL_RENDERER
     bool headless() const { return selftest || !screenshot.empty(); }
 };
+
+// Renderer chosen at start-up: `arg` (--renderer, empty when absent) beats `env` (VFXTOOL_RENDERER, null
+// or empty when unset); neither gives Auto. Returns false (and a message) for a value that is not
+// cpu / gpu / auto.
+bool resolveRendererChoice(const std::string& arg, const char* env, RenderBackend& out, std::string* error);
+
+// Extension filters (".png", ...) for the file dialog of a File parameter (REQ-GUI-015): the formats named
+// in the parameter's help and the node's description, else the formats of the node's category; empty =
+// all files.
+std::vector<std::string> fileParamFilters(const NodeTypeDef& node, const ParamDef& param);
+
+// Timeline playback (REQ-GUI-005, REQ-GUI-014).
+enum class PlayMode { Loop = 0, Once, PingPong };
 
 // ---------------------------------------------------------------- application state
 enum class PendingAction { None, New, Open, Quit, OpenPath };
@@ -91,6 +109,33 @@ public:
     McpHost& mcp() { return *mcp_; }
     const Options& options() const { return opt_; }
     std::string windowTitle() const;
+
+    // --- the graph being viewed (subnets, loops and asset instances; docs/spec/16-subnets-assets-loops.md)
+    // viewPath() holds the ids of the containers from the top level inwards (empty = top level). The
+    // Node Graph, Parameters, Viewport, Inspector and Playblast all work on viewGraph().
+    Graph& viewGraph();
+    const Graph& viewGraph() const;
+    const std::vector<NodeId>& viewPath() const { return viewPath_; }
+    std::string viewParentPath() const; // "subnet1/loop1" ("" at the top level), for the commands' 'parent'
+    void enterContainer(NodeId id);     // dive into a container of the viewed graph
+    void leaveContainer();              // one level up (selects the container that was left)
+    void setViewPath(std::vector<NodeId> path);
+    bool viewReadOnly() const;          // inside a locked asset instance
+    Evaluator* viewEvaluator();         // evaluator of the viewed graph (status, time dependence); may be null
+    // Loop iterations shown for nodes inside loops: one entry per loop on the view path, outermost first.
+    const std::vector<int>& iterations() const { return iterations_; }
+    int loopDepth() const;
+    void setIteration(size_t loop, int value);
+
+    // --- container editing (through the session commands, so undo / MCP stay consistent)
+    bool collapseSelection();
+    bool expandContainer(NodeId id);
+    bool promoteParam(NodeId node, size_t index);
+    bool unlockAsset(NodeId id);
+    void openSaveAsset(NodeId container);
+    void refreshAssets(bool rescan); // re-runs list_assets for the Assets panel
+    const json& assetsList() const { return assets_; }
+    void focusPanel(const std::string& name) { focusPanel_ = name; } // brings a docked panel's tab to the front next frame
 
     // --- selection / display
     std::set<NodeId> selection;
@@ -133,7 +178,14 @@ public:
     ImVec2 imagePan() const { return view_.imgPan; }
     DataPtr viewData() const { return view_.data; }
     bool playing() const { return playing_; }
-    void setLoop(bool l) { loop_ = l; }
+    void setLoop(bool l) { playMode_ = l ? PlayMode::Loop : PlayMode::Once; }
+    PlayMode playMode() const { return playMode_; }
+    void setPlayMode(PlayMode m) { playMode_ = m; }
+    float playSpeed() const { return playSpeed_; }
+    void setPlaySpeed(float s) { playSpeed_ = s; }
+    int playDirection() const { return playDir_; }
+    double playInterval() const; // seconds between two frames at the current fps and speed
+    void setPlaying(bool on);
     bool graphDragging() const { return graph_.mode != GraphView::Mode::None; }
 
     // --- self-test hooks (selftest.cpp)
@@ -144,16 +196,53 @@ public:
         std::string error;
         DataType type = DataType::None;
         uint64_t renders = 0;
+        Vec4 corner{0, 0, 0, 0};   // top-left pixel of the last rendered preview (linear, after exposure)
+        bool texVerified = false;  // the uploaded texture was read back and matches the preview (self-test)
+        double renderMs = 0;       // time of the last viewport render
+        std::string backend;       // "CPU" / "GPU": what drew the last 3D picture
+        std::string fallback;      // why the GPU was asked for and the CPU drew ("" otherwise)
     };
     ViewportInfo viewportInfo() const;
     int paramWidgetsDrawn() const { return paramWidgets_; }
     std::set<ParamType> paramTypesDrawn;
     void forceViewportRender() { view_.dirty = true; }
     bool screenshotMode = false;
+    // Viewport options of scenes and of every type (REQ-GUI-012, REQ-GUI-014).
+    void setViewExposure(float stops) { view_.po.exposure = stops; }
+    void setSceneGrid(bool on) { view_.sceneGrid = on; }
+    bool sceneGridOn() const { return view_.sceneGrid; }
+    void setSceneBackground(bool override, Vec4 color = Vec4(0, 0, 0, 1)) {
+        view_.sceneBgOverride = override;
+        view_.sceneBg = color;
+    }
+    void frameViewport() { frameViewportCamera(); }
+    void resetViewportCamera() { view_.manualCamera = false; view_.dirty = true; }
+
+    // --- renderer (REQ-GUI-013)
+    // Selects the renderer through the Session command set_renderer (as an MCP client would).
+    bool setRenderer(RenderBackend b);
+    // Text of the status-bar readout ("CPU", "GPU Apple M2 Max") and the fallback note ("" = none).
+    std::string rendererLabel() const;
+    std::string rendererNote() const;
+    void refreshRendererInfo(); // re-reads gpuInfo() (after a change of preference)
+
+    // --- playblast (REQ-GUI-014)
+    struct PlayblastSettings {
+        bool contactSheet = false; // false: PNG sequence
+        int start = 0, end = 0, step = 1;
+        int size = 512;            // longest edge (contact sheet: cell size, at most 512)
+        std::string directory;
+    };
+    // Renders the display node's frame range with the viewport camera and options. Returns the written
+    // files; errors go to `error` (and the status bar).
+    std::vector<std::string> playblast(const PlayblastSettings& ps, std::string* error = nullptr);
+    void openPlayblast();
+    PlayblastSettings playblastSettings;
 
     // panels (public for the self-test / screenshot driver)
     bool showGraph = true, showParams = true, showViewport = true, showTimeline = true, showInspector = true, showActivity = true;
     bool showGuide = false, showDemo = false;
+    bool showAssets = true;
 
     // Opens the file dialog for a File parameter etc.
     FileDialog fileDialog;
@@ -174,6 +263,15 @@ private:
     void drawActivity();
     void drawGuide();
     void drawConfirmDialogs();
+    void drawPlayblastPopup();
+    void drawSaveAssetPopup();
+    void drawAssets();
+    void drawBreadcrumb(ImVec2 cmin, ImVec2 cmax);
+    void validateViewPath();
+    void drawContainerSection(NodeId id);
+    void drawIterationSelector(const char* keyPrefix);
+    int loopIterationCount(size_t loop);
+    void drawRendererMenu();
     void handleShortcuts();
     void tickPlayback();
 
@@ -287,20 +385,49 @@ private:
         bool texStale = false;  // data is current but the picture is not (refreshed while the panel was hidden)
         int updatedFrame = -1;  // ImGui frame of the last renderViewportIfNeeded
         int panelPixels = 512;
+        // scenes: the environment's background unless overridden; no grid by default (finished look)
+        bool sceneGrid = false;
+        bool sceneBgOverride = false;
+        Vec4 sceneBg{0.10f, 0.10f, 0.12f, 1.0f};
+        Vec4 corner{0, 0, 0, 0};
+        bool texVerified = false;
+        std::string backend, fallback;
     } view_;
+    std::string focusPanel_;
+    std::vector<NodeId> viewPath_;
+    std::vector<std::string> viewNames_;
+    std::vector<int> iterations_;
+    // Assets panel / Save as Asset dialog
+    json assets_ = json::object();
+    bool assetsLoaded_ = false;
+    std::string assetsKey_;
+    struct SaveAssetForm {
+        NodeId node = 0;
+        // The container the dialog was opened for, by path and type: a replaced project reuses ids.
+        std::string nodePath, typeName;
+        std::string name, label, category = "Asset", description;
+        int scope = 0; // 0 = user, 1 = project
+        bool open = false;
+        // An asset of that name exists: the dialog asks before replacing it (save_asset overwrite: true).
+        std::string replaceName;    // the name the question is about ("" = no question)
+        std::string replaceWhere;   // where the existing asset lives (from the command's refusal)
+    } saveAsset_;
     // Cooks the display node and renders its preview when the content, camera or frame changed.
     // `dataOnly` skips the picture (the Inspector needs current data while the Viewport panel is hidden).
     void renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly = false);
     void frameViewportCamera();
     void viewportImage(ImVec2 avail);
     void viewportGeometry(ImVec2 avail);
+    void noteRenderBackend(DataType type); // view_.backend / view_.fallback after a render
 
     // inspector
     int sheetClass_ = 0;
 
     // timeline
     bool playing_ = false;
-    bool loop_ = true;
+    PlayMode playMode_ = PlayMode::Loop;
+    float playSpeed_ = 1.0f;
+    int playDir_ = 1; // ping-pong direction
     bool spacePanned_ = false;
     double nextFrameTime_ = 0;
 
@@ -327,6 +454,10 @@ private:
     std::string guideTopic_ = "overview";
     std::string guideText_;
     std::string iniPath_;
+    GpuInfo gpu_;            // cached gpuInfo() (probing creates the GPU context: not every frame)
+    RenderBackend shownBackend_ = RenderBackend::Auto; // the preference gpu_ and the viewport picture belong to
+    bool openPlayblast_ = false;
+    std::string playblastResult_;
     uint64_t lastChange_ = 0;
     friend struct SelfTestAccess;
 };

@@ -1,2 +1,5 @@
-// Placeholder so that a module with no sources yet still forms a valid library.
-namespace vfx { int vfxEmptyModulePlaceholder() { return 0; } }
+// Placeholder so that a module directory without sources still forms a library.
+// Internal linkage: several empty modules may be linked into one binary.
+namespace {
+[[maybe_unused]] void vfxEmptyModulePlaceholder() {}
+} // namespace

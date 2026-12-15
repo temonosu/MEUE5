@@ -106,7 +106,8 @@ const char* kUsage =
     "  --frame F            start at frame F\n"
     "  --screenshot FILE    render the UI offscreen (hidden window), save a PNG and exit\n"
     "  --size WxH           window size (default 1600x1000)\n"
-    "  --selftest [DIR]     run the GUI self-test (screenshots into DIR), exit code 0 / 1\n";
+    "  --selftest [DIR]     run the GUI self-test (screenshots into DIR), exit code 0 / 1\n"
+    "  --renderer R         cpu, gpu or auto (default auto; also read from VFXTOOL_RENDERER)\n";
 
 std::string executableDir(const char* argv0) {
     namespace fs = std::filesystem;
@@ -126,6 +127,7 @@ void glfwError(int code, const char* msg) { std::fprintf(stderr, "vfxtool: GLFW 
 int main(int argc, char** argv) {
     using namespace vfx::app;
     Options opt;
+    std::string rendererArg;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&](const char* what) -> std::string {
@@ -157,6 +159,10 @@ int main(int argc, char** argv) {
             }
             opt.hasFrame = true;
         } else if (a == "--screenshot") opt.screenshot = next("--screenshot");
+        else if (a == "--renderer") {
+            rendererArg = next("--renderer");
+            if (rendererArg.empty()) rendererArg = "?"; // an explicitly empty value is an error, not "unset"
+        }
         else if (a == "--size") {
             const std::string v = next("--size");
             if (std::sscanf(v.c_str(), "%dx%d", &opt.width, &opt.height) != 2 || opt.width < 320 || opt.height < 240) {
@@ -178,6 +184,15 @@ int main(int argc, char** argv) {
         } else opt.project = a;
     }
     if (opt.selftest && opt.selftestDir.empty()) opt.selftestDir = "vfxtool-selftest";
+    {
+        std::string err;
+        if (!resolveRendererChoice(rendererArg, std::getenv("VFXTOOL_RENDERER"), opt.renderer, &err)) {
+            std::fprintf(stderr, "vfxtool: %s\n", err.c_str());
+            return 2;
+        }
+        const char* env = std::getenv("VFXTOOL_RENDERER");
+        opt.rendererGiven = !rendererArg.empty() || (env && *env);
+    }
     // Opening or saving a project changes the working directory (relative file parameters resolve
     // against the project): resolve the output paths now, while they still mean what the user typed.
     {

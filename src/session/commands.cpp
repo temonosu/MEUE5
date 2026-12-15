@@ -3,6 +3,7 @@
 #include "core/expr.h"
 #include "core/image_io.h"
 #include "render/render.h"
+#include "session/command_util.h"
 #include "session/session.h"
 
 #include <algorithm>
@@ -13,71 +14,8 @@
 namespace vfx {
 namespace {
 
-// ---------------------------------------------------------------- schema helpers
-json sStr(const char* d) { return {{"type", "string"}, {"description", d}}; }
-json sNum(const char* d) { return {{"type", "number"}, {"description", d}}; }
-json sInt(const char* d) { return {{"type", "integer"}, {"description", d}}; }
-json sBool(const char* d) { return {{"type", "boolean"}, {"description", d}}; }
-json sAny(const char* d) { return {{"description", d}}; }
-json sArr(json items, const char* d) { return {{"type", "array"}, {"items", std::move(items)}, {"description", d}}; }
-json sObjFree(const char* d) { return {{"type", "object"}, {"description", d}}; }
-json sEnum(std::initializer_list<const char*> values, const char* d) {
-    json e = json::array();
-    for (const char* v : values) e.push_back(v);
-    return {{"type", "string"}, {"enum", std::move(e)}, {"description", d}};
-}
-json schema(std::initializer_list<std::pair<const char*, json>> props, std::initializer_list<const char*> required = {}) {
-    json p = json::object();
-    for (const auto& [k, v] : props) p[k] = v;
-    json j = {{"type", "object"}, {"properties", std::move(p)}};
-    if (required.size()) {
-        json r = json::array();
-        for (const char* k : required) r.push_back(k);
-        j["required"] = std::move(r);
-    }
-    j["additionalProperties"] = false;
-    return j;
-}
+using namespace cmd; // schema and argument helpers, node addressing (command_util.h)
 
-// ---------------------------------------------------------------- argument helpers
-const json* arg(const json& a, const char* k) {
-    if (!a.is_object()) return nullptr;
-    auto it = a.find(k);
-    return it == a.end() || it->is_null() ? nullptr : &*it;
-}
-std::string argStr(const json& a, const char* k) {
-    const json* v = arg(a, k);
-    if (!v) throw CommandError(std::string("missing required argument '") + k + "'");
-    if (v->is_number_integer()) return std::to_string(v->get<long long>());
-    if (!v->is_string()) throw CommandError(std::string("argument '") + k + "' must be a string");
-    return v->get<std::string>();
-}
-std::string argStr(const json& a, const char* k, const std::string& def) { return arg(a, k) ? argStr(a, k) : def; }
-double argNum(const json& a, const char* k, double def) {
-    const json* v = arg(a, k);
-    if (!v) return def;
-    if (!v->is_number()) throw CommandError(std::string("argument '") + k + "' must be a number");
-    return v->get<double>();
-}
-bool argBool(const json& a, const char* k, bool def) {
-    const json* v = arg(a, k);
-    if (!v) return def;
-    if (v->is_boolean()) return v->get<bool>();
-    if (v->is_number()) return v->get<double>() != 0;
-    throw CommandError(std::string("argument '") + k + "' must be true or false");
-}
-std::vector<std::string> argStrList(const json& a, const char* k) {
-    std::vector<std::string> out;
-    const json* v = arg(a, k);
-    if (!v) return out;
-    if (v->is_string()) return {v->get<std::string>()};
-    if (!v->is_array()) throw CommandError(std::string("argument '") + k + "' must be an array of strings");
-    for (const json& e : *v) {
-        if (!e.is_string()) throw CommandError(std::string("argument '") + k + "' must be an array of strings");
-        out.push_back(e.get<std::string>());
-    }
-    return out;
-}
 Vec3 jsonVec3(const json& v, const char* what) {
     if (!v.is_array() || v.size() != 3 || !v[0].is_number() || !v[1].is_number() || !v[2].is_number())
         throw CommandError(std::string(what) + " must be an array of 3 numbers");
@@ -85,11 +23,6 @@ Vec3 jsonVec3(const json& v, const char* what) {
 }
 
 // ---------------------------------------------------------------- graph helpers
-std::string lower(std::string s) {
-    for (char& c : s) c = (char)std::tolower((unsigned char)c);
-    return s;
-}
-
 std::string suggestTypes(const std::string& wanted) {
     const std::string w = lower(wanted);
     const std::string tail = w.substr(w.rfind('.') == std::string::npos ? 0 : w.rfind('.') + 1);
@@ -109,6 +42,15 @@ const NodeTypeDef& requireType(const std::string& type) {
     if (d) return *d;
     const std::string s = suggestTypes(type);
     throw CommandError("unknown node type '" + type + "'" + (s.empty() ? "" : " (did you mean: " + s + "?)") + ". Use list_node_types to see all types.");
+}
+
+bool isAssetType(const std::string& type) { return type.rfind("asset.", 0) == 0; }
+
+// Connections stay inside one graph; data crosses a container's boundary through its ports.
+void requireSameGraph(const Node& from, const Node& to) {
+    if (from.graph == to.graph) return;
+    throw CommandError("cannot connect '" + Graph::pathOf(from) + "' to '" + Graph::pathOf(to) + "': the nodes are in different graphs. Connections stay inside one graph; "
+                       "data enters a subnet through an input node inside it (edit_interface {inputs} creates one) and leaves through an output node");
 }
 
 int resolvePort(const Node& n, const json* spec, bool input) {
@@ -132,9 +74,20 @@ int resolvePort(const Node& n, const json* spec, bool input) {
 }
 
 // "node", "node.output" or {"node": ..., "output": ...}
+// A source given by a plain name is looked up in the consumer's graph `g`. When it only exists in a
+// graph around it, the error explains the boundary instead of "no node named ...".
+Node& resolveSource(Graph& g, const std::string& ref) {
+    if (ref.find('/') == std::string::npos && !g.findByName(ref) && g.owner())
+        for (Graph* up = g.parent(); up; up = up->parent())
+            if (const Node* outer = up->findByName(ref))
+                throw CommandError("cannot connect '" + Graph::pathOf(*outer) + "' to a node inside '" + Graph::pathOf(*g.owner()) + "': the nodes are in different graphs. Connections stay "
+                                   "inside one graph; data enters a subnet through an input node inside it (edit_interface {inputs} creates one) and leaves through an output node");
+    return resolveIn(g, ref);
+}
+
 std::pair<Node*, int> parseSource(Graph& g, const json& src, const json* outputSpec = nullptr) {
     if (src.is_object()) {
-        Node& n = g.resolve(argStr(src, "node"));
+        Node& n = resolveSource(g, argStr(src, "node"));
         return {&n, resolvePort(n, arg(src, "output"), false)};
     }
     if (src.is_number_integer()) {
@@ -145,15 +98,16 @@ std::pair<Node*, int> parseSource(Graph& g, const json& src, const json* outputS
     const std::string s = src.get<std::string>();
     const size_t dot = s.find('.');
     if (dot == std::string::npos) {
-        Node& n = g.resolve(s);
+        Node& n = resolveSource(g, s);
         return {&n, resolvePort(n, outputSpec, false)};
     }
-    Node& n = g.resolve(s.substr(0, dot));
+    Node& n = resolveSource(g, s.substr(0, dot));
     const json out = s.substr(dot + 1);
     return {&n, resolvePort(n, &out, false)};
 }
 
-void setParams(Graph& g, Node& n, const json& params) {
+void setParams(Node& n, const json& params) {
+    Graph& g = *n.graph;
     if (!params.is_object()) throw CommandError("params must be an object of {parameter: value}");
     for (auto it = params.begin(); it != params.end(); ++it) {
         if (n.def->paramIndex(it.key()) < 0) {
@@ -169,13 +123,15 @@ void setParams(Graph& g, Node& n, const json& params) {
     }
 }
 
-void connectInputs(Graph& g, Node& n, const json& inputs) {
+void connectInputs(Node& n, const json& inputs) {
+    Graph& g = *n.graph;
     if (!inputs.is_object()) throw CommandError("inputs must be an object of {input_port: \"source_node\"}");
     for (auto it = inputs.begin(); it != inputs.end(); ++it) {
         const json key = it.key();
         const int port = resolvePort(n, &key, true);
         auto one = [&](const json& src) {
             auto [from, out] = parseSource(g, src);
+            requireSameGraph(*from, n);
             g.connect(from->id, out, n.id, port);
         };
         if (it.value().is_null()) g.disconnect(n.id, port);
@@ -239,11 +195,15 @@ void setPosition(Node& n, const json& pos) {
     n.y = (float)y;
 }
 
-Node& opCreate(Graph& g, const json& a) {
-    const NodeTypeDef& def = requireType(argStr(a, "type"));
-    Node& n = g.addNode(def.name, argStr(a, "name", ""));
-    if (const json* p = arg(a, "params")) setParams(g, n, *p);
-    if (const json* in = arg(a, "inputs")) connectInputs(g, n, *in);
+// Operations take the top-level graph; 'parent' (a container) selects the graph plain names refer to.
+Node& opCreate(Graph& root, const json& a) {
+    Graph& g = contextGraph(root, a);
+    const std::string type = argStr(a, "type");
+    if (isAssetType(type)) requireAssetType(root, type);
+    else requireType(type);
+    Node& n = g.addNode(type, argStr(a, "name", ""));
+    if (const json* p = arg(a, "params")) setParams(n, *p);
+    if (const json* in = arg(a, "inputs")) connectInputs(n, *in);
     if (const json* pos = arg(a, "position")) {
         setPosition(n, *pos);
     } else placeNode(g, n);
@@ -254,8 +214,10 @@ Node& opCreate(Graph& g, const json& a) {
     return n;
 }
 
-void opUpdate(Graph& g, const json& a) {
-    Node& n = g.resolve(argStr(a, "node"));
+Node& opUpdate(Graph& root, const json& a) {
+    Node& n = resolveIn(contextGraph(root, a), argStr(a, "node"));
+    Graph& g = *n.graph;
+    g.requireEditable();
     if (arg(a, "name")) g.rename(n.id, argStr(a, "name"));
     if (arg(a, "bypass")) n.bypass = argBool(a, "bypass", false);
     if (arg(a, "comment")) n.comment = argStr(a, "comment");
@@ -267,20 +229,25 @@ void opUpdate(Graph& g, const json& a) {
         setPosition(n, *pos);
     }
     g.touch();
+    return n;
 }
 
-void opConnect(Graph& g, const json& a) {
+Node& opConnect(Graph& root, const json& a) {
     const json* from = arg(a, "from");
     if (!from) throw CommandError("missing required argument 'from'");
+    Node& dst = resolveIn(contextGraph(root, a), argStr(a, "to"));
+    Graph& g = *dst.graph;
     auto [src, out] = parseSource(g, *from, arg(a, "from_output"));
-    Node& dst = g.resolve(argStr(a, "to"));
+    requireSameGraph(*src, dst);
     const int port = resolvePort(dst, arg(a, "to_input"), true);
     if (argBool(a, "replace", false)) g.disconnect(dst.id, port);
     g.connect(src->id, out, dst.id, port);
+    return dst;
 }
 
-void opDisconnect(Graph& g, const json& a) {
-    Node& dst = g.resolve(argStr(a, "to"));
+Node& opDisconnect(Graph& root, const json& a) {
+    Node& dst = resolveIn(contextGraph(root, a), argStr(a, "to"));
+    Graph& g = *dst.graph;
     const bool onePort = arg(a, "to_input") != nullptr;
     const int port = onePort ? resolvePort(dst, arg(a, "to_input"), true) : 0;
     if (const json* from = arg(a, "from")) {
@@ -298,18 +265,47 @@ void opDisconnect(Graph& g, const json& a) {
             }
         }
         if (!removed) throw CommandError("'" + src->name + "' is not connected to '" + dst.name + "'" + (onePort ? " on that input" : ""));
-        return;
+        return dst;
     }
     if (onePort) g.disconnect(dst.id, port, (int)argNum(a, "index", -1));
     else
         for (size_t p = 0; p < dst.inputs.size(); ++p) g.disconnect(dst.id, (int)p);
+    return dst;
 }
 
-void opDelete(Graph& g, const json& a) {
+void opDelete(Graph& root, const json& a) {
     std::vector<std::string> names = argStrList(a, "nodes");
     if (arg(a, "node")) names.push_back(argStr(a, "node"));
     if (names.empty()) throw CommandError("missing required argument 'nodes'");
-    for (const std::string& name : names) g.removeNode(g.resolve(name).id);
+    Graph& ctx = contextGraph(root, a);
+    for (const std::string& name : names) {
+        Node& n = resolveIn(ctx, name);
+        n.graph->removeNode(n.id);
+    }
+}
+
+// 'iteration': which iteration of the enclosing loop(s) the inner node `n` is cooked for.
+std::vector<int> iterationsArg(const json& a, const Node& n) {
+    std::vector<int> out;
+    const json* v = arg(a, "iteration");
+    if (!v) return out;
+    int loops = 0;
+    for (const Graph* g = n.graph; g && g->owner(); g = g->parent())
+        if (g->owner()->def->container == ContainerKind::Loop) ++loops;
+    if (loops == 0)
+        throw CommandError("'" + Graph::pathOf(n) + "' is not inside a loop: 'iteration' only applies to nodes inside flow.repeat / flow.foreach (leave it out)");
+    auto one = [&](const json& e) {
+        if (!e.is_number_integer() || e.get<long long>() < 0 || e.get<long long>() > 1000000000)
+            throw CommandError("iteration must be a whole number >= 0 (or an array of them, one per enclosing loop from the outermost)");
+        out.push_back(e.get<int>());
+    };
+    if (v->is_array()) {
+        if (v->size() > (size_t)loops)
+            throw CommandError("'" + Graph::pathOf(n) + "' is inside " + std::to_string(loops) + (loops == 1 ? " loop" : " loops") + ": iteration takes at most " + std::to_string(loops) +
+                               (loops == 1 ? " value" : " values, the outermost loop first"));
+        for (const json& e : *v) one(e);
+    } else one(*v);
+    return out;
 }
 
 double frameArg(Session& s, const json& a) {
@@ -318,18 +314,38 @@ double frameArg(Session& s, const json& a) {
     return f;
 }
 
-DataPtr cookNode(Session& s, const Node& n, int output, double frame) {
+DataPtr cookNode(Session& s, const Node& n, int output, double frame, const std::vector<int>& iterations = {}) {
     try {
-        return s.evaluator().cook(n.id, output, frame);
+        return s.cook(n, output, frame, iterations);
     } catch (const CookError& e) {
         throw CommandError("cook failed at node '" + e.nodeName + "': " + e.what());
     }
 }
 
 const Node& targetNode(Session& s, const json& a) {
-    if (arg(a, "node")) return s.graph().resolve(argStr(a, "node"));
+    if (arg(a, "node")) return resolveIn(s.graph(), argStr(a, "node"));
     if (const Node* d = s.graph().find(s.graph().displayNode)) return *d;
     throw CommandError("missing argument 'node' (and the project has no display node)");
+}
+
+// The renderer preference and what it resolves to. `probe` starts the GPU (creates its off-screen
+// context) to report the device; without it only the preference is reported for a CPU preference.
+json rendererJson(bool probe) {
+    json j;
+    j["backend"] = renderBackendName(renderBackend());
+    if (probe || renderBackend() != RenderBackend::Cpu) {
+        const GpuInfo g = gpuInfo();
+        j["active"] = renderBackend() != RenderBackend::Cpu && g.available ? "gpu" : "cpu";
+        json gpu;
+        gpu["available"] = g.available;
+        if (!g.device.empty()) gpu["device"] = g.device;
+        if (!g.api.empty()) gpu["api"] = g.api;
+        if (!g.reason.empty()) gpu["reason"] = g.reason;
+        j["gpu"] = std::move(gpu);
+    } else {
+        j["active"] = "cpu";
+    }
+    return j;
 }
 
 json projectJson(Session& s) {
@@ -351,6 +367,7 @@ json projectJson(Session& s) {
     if (const Node* d = s.graph().find(s.graph().displayNode)) j["display_node"] = d->name;
     j["can_undo"] = s.canUndo();
     j["can_redo"] = s.canRedo();
+    j["renderer"] = rendererJson(false);
     return j;
 }
 
@@ -410,14 +427,16 @@ std::string fmtFrame(double f) {
 
 // ---------------------------------------------------------------- command implementations
 
-void cmdListNodeTypes(Session&, const json& a, CommandResult& out) {
+void cmdListNodeTypes(Session& s, const json& a, CommandResult& out) {
     const std::string category = lower(argStr(a, "category", "")), search = lower(argStr(a, "search", ""));
+    auto wanted = [&](const std::string& name, const std::string& label, const std::string& cat, const std::string& description) {
+        if (!category.empty() && lower(cat).find(category) == std::string::npos && lower(name).rfind(category, 0) != 0) return false;
+        return search.empty() || lower(name).find(search) != std::string::npos || lower(label).find(search) != std::string::npos ||
+               lower(description).find(search) != std::string::npos;
+    };
     json types = json::array();
     for (const NodeTypeDef* d : NodeRegistry::instance().all()) {
-        if (!category.empty() && lower(d->category).find(category) == std::string::npos && lower(d->name).rfind(category, 0) != 0) continue;
-        if (!search.empty() && lower(d->name).find(search) == std::string::npos && lower(d->label).find(search) == std::string::npos &&
-            lower(d->description).find(search) == std::string::npos)
-            continue;
+        if (!wanted(d->name, d->label, d->category, d->description)) continue;
         json e;
         e["type"] = d->name;
         e["category"] = d->category;
@@ -428,20 +447,27 @@ void cmdListNodeTypes(Session&, const json& a, CommandResult& out) {
             return s;
         };
         if (!d->inputs.empty()) e["inputs"] = ports(d->inputs);
-        e["outputs"] = ports(d->outputs);
+        e["outputs"] = d->container != ContainerKind::None ? std::string("(the output nodes inside)") : ports(d->outputs);
+        types.push_back(std::move(e));
+    }
+    // Assets (asset.<name>): from the asset library and the definitions this project embeds.
+    for (json& e : assetTypeList(s.graph(), false)) {
+        if (!wanted(e["type"].get<std::string>(), e["label"].get<std::string>(), e["category"].get<std::string>(), e["description"].get<std::string>())) continue;
+        e.erase("label");
         types.push_back(std::move(e));
     }
     out.data["count"] = types.size();
     out.data["types"] = std::move(types);
-    out.data["note"] = "inputs/outputs are 'port:datatype' ('?' optional, '*' accepts many). Call describe_node_type for parameters.";
+    out.data["note"] = "inputs/outputs are 'port:datatype' ('?' optional, '*' accepts many). Call describe_node_type for parameters. "
+                       "Types named asset.<name> are reusable assets (list_assets).";
 }
 
-void cmdDescribeNodeType(Session&, const json& a, CommandResult& out) {
+void cmdDescribeNodeType(Session& s, const json& a, CommandResult& out) {
     std::vector<std::string> names = argStrList(a, "types");
     if (arg(a, "type")) names.push_back(argStr(a, "type"));
     if (names.empty()) throw CommandError("missing required argument 'type'");
     json types = json::array();
-    for (const std::string& n : names) types.push_back(requireType(n).toJson());
+    for (const std::string& n : names) types.push_back(isAssetType(n) ? assetTypeJson(s.graph(), n) : requireType(n).toJson());
     out.data["types"] = std::move(types);
 }
 
@@ -485,41 +511,56 @@ void cmdSetProjectSettings(Session& s, const json& a, CommandResult& out) {
 void cmdGetGraph(Session& s, const json& a, CommandResult& out) {
     const bool all = argBool(a, "all_params", false);
     const std::vector<std::string> names = argStrList(a, "nodes");
+    Graph& g = contextGraph(s.graph(), a);
     json nodes = json::array();
     if (names.empty())
-        for (const auto& n : s.graph().nodes()) nodes.push_back(s.nodeToJson(*n, all));
+        for (const auto& n : g.nodes()) nodes.push_back(s.nodeToJson(*n, all));
     else
-        for (const std::string& n : names) nodes.push_back(s.nodeToJson(s.graph().resolve(n), all));
+        for (const std::string& n : names) nodes.push_back(s.nodeToJson(resolveIn(g, n), all));
     out.data["project"] = s.graph().settings.name;
     out.data["frame"] = s.frame();
     out.data["frame_range"] = json::array({s.graph().settings.frameStart, s.graph().settings.frameEnd});
-    if (const Node* d = s.graph().find(s.graph().displayNode)) out.data["display_node"] = d->name;
+    if (const Node* c = g.owner()) {
+        // The inside of a container: say what it is the inside of.
+        out.data["parent"] = Graph::pathOf(*c);
+        out.data["parent_type"] = c->def->name;
+        if (Session::isReadOnly(g))
+            out.data["read_only"] = "this is the inside of a locked asset instance: it can be inspected but not edited (unlock_asset makes the instance editable)";
+    }
+    if (const Node* d = g.find(g.displayNode)) out.data["display_node"] = d->name;
     out.data["nodes"] = std::move(nodes);
     if (!all) out.data["note"] = "params lists only values that differ from the defaults";
 }
 
 void cmdCreateNode(Session& s, const json& a, CommandResult& out) {
-    std::string name;
-    s.mutate("Create " + argStr(a, "type"), [&](Graph& g) { name = opCreate(g, a).name; });
-    out.data = s.nodeToJson(s.graph().resolve(name), false);
+    NodeId id = 0;
+    s.mutate("Create " + argStr(a, "type"), [&](Graph& g) { id = opCreate(g, a).id; });
+    out.data = s.nodeToJson(*s.graph().findDeep(id), false);
 }
 
 void cmdSetParams(Session& s, const json& a, CommandResult& out) {
     const std::string name = argStr(a, "node");
     const json* params = arg(a, "params");
     if (!params) throw CommandError("missing required argument 'params'");
-    s.mutate("Set parameters", [&](Graph& g) { setParams(g, g.resolve(name), *params); });
-    out.data = s.nodeToJson(s.graph().resolve(name), false);
+    NodeId id = 0;
+    s.mutate("Set parameters", [&](Graph& g) {
+        Node& n = resolveIn(g, name);
+        id = n.id;
+        setParams(n, *params);
+    });
+    out.data = s.nodeToJson(*s.graph().findDeep(id), false);
 }
 
 void cmdConnect(Session& s, const json& a, CommandResult& out) {
-    s.mutate("Connect", [&](Graph& g) { opConnect(g, a); });
-    out.data = s.nodeToJson(s.graph().resolve(argStr(a, "to")), false);
+    NodeId id = 0;
+    s.mutate("Connect", [&](Graph& g) { id = opConnect(g, a).id; });
+    out.data = s.nodeToJson(*s.graph().findDeep(id), false);
 }
 
 void cmdDisconnect(Session& s, const json& a, CommandResult& out) {
-    s.mutate("Disconnect", [&](Graph& g) { opDisconnect(g, a); });
-    out.data = s.nodeToJson(s.graph().resolve(argStr(a, "to")), false);
+    NodeId id = 0;
+    s.mutate("Disconnect", [&](Graph& g) { id = opDisconnect(g, a).id; });
+    out.data = s.nodeToJson(*s.graph().findDeep(id), false);
 }
 
 void cmdDeleteNodes(Session& s, const json& a, CommandResult& out) {
@@ -529,11 +570,8 @@ void cmdDeleteNodes(Session& s, const json& a, CommandResult& out) {
 
 void cmdUpdateNode(Session& s, const json& a, CommandResult& out) {
     NodeId id = 0;
-    s.mutate("Update node", [&](Graph& g) {
-        id = g.resolve(argStr(a, "node")).id;
-        opUpdate(g, a);
-    });
-    out.data = s.nodeToJson(*s.graph().find(id), false);
+    s.mutate("Update node", [&](Graph& g) { id = opUpdate(g, a).id; });
+    out.data = s.nodeToJson(*s.graph().findDeep(id), false);
 }
 
 void cmdEditGraph(Session& s, const json& a, CommandResult& out) {
@@ -545,18 +583,24 @@ void cmdEditGraph(Session& s, const json& a, CommandResult& out) {
         for (const json& op : *ops) {
             const std::string kind = op.is_object() ? argStr(op, "op", "") : "";
             try {
-                if (kind == "create") results.push_back({{"op", kind}, {"node", opCreate(g, op).name}});
+                if (kind == "create") results.push_back({{"op", kind}, {"node", Graph::pathOf(opCreate(g, op))}});
                 else if (kind == "set_params") {
                     const json* p = arg(op, "params");
                     if (!p) throw CommandError("missing 'params'");
-                    setParams(g, g.resolve(argStr(op, "node")), *p);
-                    results.push_back({{"op", kind}, {"node", argStr(op, "node")}});
+                    Node& n = resolveIn(contextGraph(g, op), argStr(op, "node"));
+                    setParams(n, *p);
+                    results.push_back({{"op", kind}, {"node", Graph::pathOf(n)}});
                 } else if (kind == "connect") { opConnect(g, op); results.push_back({{"op", kind}}); }
                 else if (kind == "disconnect") { opDisconnect(g, op); results.push_back({{"op", kind}}); }
                 else if (kind == "delete") { opDelete(g, op); results.push_back({{"op", kind}}); }
                 else if (kind == "update") { opUpdate(g, op); results.push_back({{"op", kind}}); }
-                else if (kind == "layout") { layoutGraph(g); results.push_back({{"op", kind}}); }
-                else throw CommandError("unknown op '" + kind + "' (use create, set_params, connect, disconnect, delete, update or layout)");
+                else if (kind == "layout") { layoutGraph(contextGraph(g, op)); results.push_back({{"op", kind}}); }
+                else if (kind == "collapse" || kind == "expand" || kind == "promote" || kind == "interface") {
+                    json r = kind == "collapse" ? opCollapse(g, op) : kind == "expand" ? opExpand(g, op) : kind == "promote" ? opPromote(g, op) : opInterface(g, op);
+                    r["op"] = kind;
+                    results.push_back(std::move(r));
+                } else
+                    throw CommandError("unknown op '" + kind + "' (use create, set_params, connect, disconnect, delete, update, layout, collapse, expand, promote or interface)");
             } catch (const std::exception& e) {
                 throw CommandError("operation " + std::to_string(index) + " (" + (kind.empty() ? "?" : kind) + ") failed: " + e.what() + " — no changes were applied");
             }
@@ -572,7 +616,7 @@ void cmdEditGraph(Session& s, const json& a, CommandResult& out) {
         json insp;
         insp["node"] = argStr(a, "inspect");
         try {
-            const Node& n = s.graph().resolve(argStr(a, "inspect"));
+            const Node& n = resolveIn(s.graph(), argStr(a, "inspect"));
             insp["output"] = Session::summarize(cookNode(s, n, 0, s.frame()));
         } catch (const std::exception& e) {
             insp["error"] = e.what();
@@ -581,9 +625,15 @@ void cmdEditGraph(Session& s, const json& a, CommandResult& out) {
     }
 }
 
-void cmdLayoutGraph(Session& s, const json&, CommandResult& out) {
-    s.mutate("Layout graph", [&](Graph& g) { layoutGraph(g); });
-    out.data["node_count"] = s.graph().nodes().size();
+void cmdLayoutGraph(Session& s, const json& a, CommandResult& out) {
+    size_t count = 0;
+    s.mutate("Layout graph", [&](Graph& g) {
+        Graph& target = contextGraph(g, a);
+        target.requireEditable();
+        layoutGraph(target);
+        count = target.nodes().size();
+    });
+    out.data["node_count"] = count;
 }
 
 void cmdUndo(Session& s, const json&, CommandResult& out) { out.data["undone"] = s.undo(); }
@@ -596,20 +646,37 @@ void cmdSetFrame(Session& s, const json& a, CommandResult& out) {
     out.data["time"] = s.frame() / s.graph().settings.fps;
 }
 
+void cmdSetRenderer(Session& s, const json& a, CommandResult& out) {
+    const json* b = arg(a, "backend");
+    if (b) {
+        RenderBackend rb;
+        if (!b->is_string() || !parseRenderBackend(b->get<std::string>(), rb)) throw CommandError("'backend' must be \"cpu\", \"gpu\" or \"auto\"");
+        if (rb != renderBackend()) {
+            setRenderBackend(rb);
+            s.evaluator().clearCache(); // rendered images in the cache came from the other backend
+        }
+    }
+    out.data = rendererJson(true);
+    if (renderBackend() == RenderBackend::Gpu && out.data["active"] == "cpu")
+        out.data["warning"] = "the GPU renderer is unavailable; rendering continues on the CPU";
+}
+
 void cmdInspectNode(Session& s, const json& a, CommandResult& out) {
     const Node& n = targetNode(s, a);
     const double frame = frameArg(s, a);
     const int output = resolvePort(n, arg(a, "output"), false);
-    out.data["node"] = n.name;
+    const std::vector<int> iterations = iterationsArg(a, n);
+    out.data["node"] = Graph::pathOf(n);
     out.data["type"] = n.def->name;
     out.data["frame"] = frame;
+    if (!iterations.empty()) out.data["iteration"] = iterations;
     if (n.def->outputs.size() > 1) {
         json names = json::array();
         for (const PortDef& p : n.def->outputs) names.push_back(p.name);
         out.data["outputs"] = std::move(names);
         out.data["output_name"] = n.def->outputs[(size_t)output].name;
     }
-    DataPtr data = cookNode(s, n, output, frame);
+    DataPtr data = cookNode(s, n, output, frame, iterations);
     out.data["output"] = Session::summarize(data);
     json st = s.nodeStatus(n);
     if (!st.empty()) out.data["status"] = std::move(st);
@@ -617,7 +684,7 @@ void cmdInspectNode(Session& s, const json& a, CommandResult& out) {
 
 void cmdGetGeometryData(Session& s, const json& a, CommandResult& out) {
     const Node& n = targetNode(s, a);
-    DataPtr data = cookNode(s, n, resolvePort(n, arg(a, "output"), false), frameArg(s, a));
+    DataPtr data = cookNode(s, n, resolvePort(n, arg(a, "output"), false), frameArg(s, a), iterationsArg(a, n));
     if (!data || data->type() != DataType::Geometry) throw CommandError("node '" + n.name + "' does not output geometry");
     const Geometry& g = static_cast<const Geometry&>(*data);
     AttribOwner owner = AttribOwner::Point;
@@ -659,7 +726,7 @@ void cmdGetGeometryData(Session& s, const json& a, CommandResult& out) {
         }
         rows.push_back(std::move(row));
     }
-    out.data["node"] = n.name;
+    out.data["node"] = Graph::pathOf(n);
     out.data["class"] = cls;
     out.data["count"] = count;
     out.data["offset"] = offset;
@@ -669,7 +736,7 @@ void cmdGetGeometryData(Session& s, const json& a, CommandResult& out) {
 
 void cmdSampleImage(Session& s, const json& a, CommandResult& out) {
     const Node& n = targetNode(s, a);
-    DataPtr data = cookNode(s, n, resolvePort(n, arg(a, "output"), false), frameArg(s, a));
+    DataPtr data = cookNode(s, n, resolvePort(n, arg(a, "output"), false), frameArg(s, a), iterationsArg(a, n));
     if (!data || data->type() != DataType::Image) throw CommandError("node '" + n.name + "' does not output an image");
     const Image& img = static_cast<const Image&>(*data);
     const json* uvs = arg(a, "uvs");
@@ -680,7 +747,7 @@ void cmdSampleImage(Session& s, const json& a, CommandResult& out) {
         const Vec4 c = img.sample(uv[0].get<float>(), uv[1].get<float>(), WrapMode::Clamp);
         values.push_back(json::array({jsonFloat(c.x), jsonFloat(c.y), jsonFloat(c.z), jsonFloat(c.w)}));
     }
-    out.data["node"] = n.name;
+    out.data["node"] = Graph::pathOf(n);
     out.data["width"] = img.width;
     out.data["height"] = img.height;
     out.data["values"] = std::move(values);
@@ -692,6 +759,7 @@ void cmdRenderPreview(Session& s, const json& a, CommandResult& out) {
     PreviewOptions po;
     po.frame = frameArg(s, a);
     po.output = resolvePort(n, arg(a, "output"), false);
+    po.iterations = iterationsArg(a, n);
     if (const json* cam = arg(a, "camera")) {
         if (!cam->is_object()) throw CommandError("camera must be an object {yaw, pitch, distance, target, fov, ortho}");
         po.yaw = (float)argNum(*cam, "yaw", po.yaw);
@@ -723,7 +791,7 @@ void cmdRenderPreview(Session& s, const json& a, CommandResult& out) {
         po.background = Vec4(c.x, c.y, c.z, 1);
         po.hasBackground = true;
     }
-    out.data["node"] = n.name;
+    out.data["node"] = Graph::pathOf(n);
     std::shared_ptr<Image> image;
     if (const json* fr = arg(a, "frames")) {
         const std::vector<double> frames = framesArg(*fr);
@@ -818,7 +886,9 @@ std::vector<CommandDef> buildCommands() {
         d.run = fn;
         c.push_back(std::move(d));
     };
-    const json nodeRef = sStr("Node name (or numeric id).");
+    const json nodeRef = sStr("Node name, path into a container (\"subnet1/noise1\") or numeric id.");
+    const json parentRef = sStr("Container (subnet, loop or asset instance) whose inner graph is meant; plain node names refer to it. Default: the top level.");
+    const json iterRef = sAny("For nodes inside a loop: the iteration to cook (0-based; default 0, the first pass). An array gives one per enclosing loop, outermost first.");
     const json frameRef = sNum("Frame number to evaluate at. Defaults to the session's current frame.");
     const json outputRef = sAny("Output port name or index for nodes with several outputs (default: first).");
     const json paramsRef = sObjFree(
@@ -832,20 +902,23 @@ std::vector<CommandDef> buildCommands() {
     // --- discovery
     add("list_node_types", "List node types",
         "Lists the available node types (the building blocks of an effect) with a one-line description and their ports. "
-        "Filter with 'category' (geo, img, vol, sim, out, or a menu path like 'Image/Filter') and/or 'search'. Start here, then call "
-        "describe_node_type for the parameters of the types you want to use.",
-        schema({{"category", sStr("Prefix (geo | img | vol | sim | out) or part of the category path.")}, {"search", sStr("Substring matched against name, label and description.")}}),
+        "Filter with 'category' (geo, img, vol, sim, fx, flow, out, asset, or a menu path like 'Image/Filter') and/or 'search'. Reusable assets "
+        "appear as asset.<name>. Start here, then call describe_node_type for the parameters of the types you want to use.",
+        schema({{"category", sStr("Prefix (geo | img | vol | sim | fx | flow | out | asset) or part of the category path.")},
+                {"search", sStr("Substring matched against name, label and description.")}}),
         true, false, true, cmdListNodeTypes);
     add("describe_node_type", "Describe node types",
         "Returns the full definition of one or more node types: ports, every parameter with type, default, range, menu items and help. "
-        "Call this before creating a node so that parameter names and values are right.",
-        schema({{"type", sStr("Node type, e.g. \"img.noise\".")}, {"types", sArr(sStr("Node type."), "Several node types at once.")}}),
+        "Call this before creating a node so that parameter names and values are right. Works for assets too (asset.<name>: the promoted "
+        "parameters and ports of the asset).",
+        schema({{"type", sStr("Node type, e.g. \"img.noise\" or \"asset.wispy_noise\".")}, {"types", sArr(sStr("Node type."), "Several node types at once.")}}),
         true, false, true, cmdDescribeNodeType);
     add("get_guide", "Read the built-in guide",
         "Returns reference documentation written for agents. Topics: 'overview' (data model, conventions, how to work), 'expressions' "
         "(the expression/snippet language for parameters and wrangle nodes), 'workflows' (how to build common game VFX assets: "
-        "flipbooks, dissolve maps, flow maps, effect meshes, vector fields, VAT), 'export' (getting assets into Unreal Engine 5).",
-        schema({{"topic", sEnum({"overview", "expressions", "workflows", "export"}, "Guide topic (default overview).")}}), true, false, true, cmdGetGuide);
+        "flipbooks, dissolve maps, flow maps, effect meshes, external meshes, vector fields, VAT, rigid bodies, liquids, complete-effect preview, quality, GPU renderer), 'subnets' (subnetworks, reusable assets, repeat and "
+        "for-each loops), 'export' (getting assets into Unreal Engine 5).",
+        schema({{"topic", sEnum({"overview", "expressions", "workflows", "subnets", "export"}, "Guide topic (default overview).")}}), true, false, true, cmdGetGuide);
 
     // --- project
     add("get_project", "Get project info", "Returns project settings (fps, frame range, export directory, UE content path, globals), file path, current frame and undo state.",
@@ -869,13 +942,16 @@ std::vector<CommandDef> buildCommands() {
     // --- graph
     add("get_graph", "Get the node graph",
         "Returns the nodes of the project: type, connections, parameters that differ from their defaults, flags and cook status "
-        "(errors / warnings). Use it to understand an existing network before editing it.",
-        schema({{"nodes", sArr(nodeRef, "Only these nodes (default: all).")}, {"all_params", sBool("Include parameters that still have default values.")}}), true, false, true,
-        cmdGetGraph);
+        "(errors / warnings). Use it to understand an existing network before editing it. Containers (subnets, loops, asset instances) "
+        "are listed as one node with a 'subnet' summary; pass 'parent' to see the nodes inside one.",
+        schema({{"nodes", sArr(nodeRef, "Only these nodes (default: all).")}, {"all_params", sBool("Include parameters that still have default values.")}, {"parent", parentRef}}),
+        true, false, true, cmdGetGraph);
     add("create_node", "Create a node",
         "Creates one node, optionally setting parameters and connecting its inputs in the same call. Returns the node (its name may be "
-        "made unique). For building a whole network prefer edit_graph (one atomic call).",
+        "made unique). For building a whole network prefer edit_graph (one atomic call). With 'parent' the node is created inside that "
+        "container; type asset.<name> creates an instance of an asset (list_assets).",
         schema({{"type", sStr("Node type, e.g. \"geo.sphere\".")}, {"name", sStr("Node name (letters, digits, '_').")}, {"params", paramsRef}, {"inputs", inputsRef},
+                {"parent", parentRef},
                 {"position", sArr(sNum("coordinate"), "[x, y] in the graph editor; placed automatically when omitted.")},
                 {"display", sBool("Make this the display node (shown in the viewport).")}, {"comment", sStr("Note shown on the node.")},
                 {"bypass", sBool("Create the node bypassed (it passes its first input through).")}},
@@ -885,7 +961,8 @@ std::vector<CommandDef> buildCommands() {
         schema({{"node", nodeRef}, {"params", paramsRef}}, {"node", "params"}), false, false, true, cmdSetParams);
     add("connect", "Connect nodes",
         "Connects an output of 'from' to an input of 'to'. Single inputs are replaced; multi inputs (e.g. geo.merge) append unless 'replace' is true. "
-        "To swap one source of a multi input, disconnect it with disconnect {to, from} and connect the new one. Types must match and cycles are rejected.",
+        "To swap one source of a multi input, disconnect it with disconnect {to, from} and connect the new one. Types must match and cycles are rejected. "
+        "Both nodes must be in the same graph ('from' given as a plain name is looked up next to 'to').",
         schema({{"from", sStr("Source node, or \"node.output\".")}, {"from_output", sAny("Output port name or index (default first).")}, {"to", nodeRef},
                 {"to_input", sAny("Input port name or index (default first).")}, {"replace", sBool("Multi inputs: drop the existing connections of that input first (default false).")}},
                {"from", "to"}),
@@ -907,15 +984,26 @@ std::vector<CommandDef> buildCommands() {
     add("edit_graph", "Edit the graph (batch)",
         "Applies several graph operations atomically (all or nothing) — the efficient way to build or rewire a network. Each operation is an "
         "object with 'op': create {type, name?, params?, inputs?, display?, comment?} | set_params {node, params} | connect {from, to, "
-        "from_output?, to_input?} | disconnect {to, to_input?} | delete {nodes} | update {node, name?, bypass?, display?, comment?} | layout {}. "
+        "from_output?, to_input?} | disconnect {to, to_input?} | delete {nodes} | update {node, name?, bypass?, display?, comment?} | layout {} | "
+        "collapse {nodes, name?, type?} | expand {node} | promote {node, param, name?, label?} | interface {node, params?, rename?, remove?, "
+        "order?, inputs?, outputs?} (the last four as in collapse_nodes, expand_subnet, promote_param, edit_interface). Every operation accepts "
+        "'parent' (a container: plain names then refer to its inner graph); nodes can also be given as paths (\"subnet1/noise1\"). "
         "Later operations can reference nodes created earlier by the 'name' you gave them. Set 'inspect' to cook a node afterwards and get its summary.",
         schema({{"operations", sArr(sObjFree("One operation, see the tool description."), "Operations applied in order.")},
                 {"inspect", sStr("Node to cook after the edit; its output summary (or error) is returned.")}},
                {"operations"}),
         false, false, false, cmdEditGraph);
-    add("layout_graph", "Auto-layout the graph", "Arranges all nodes left-to-right by dependency depth.", schema({}), false, false, true, cmdLayoutGraph);
+    add("layout_graph", "Auto-layout the graph", "Arranges all nodes of the top level (or of the container 'parent') left-to-right by dependency depth.",
+        schema({{"parent", parentRef}}), false, false, true, cmdLayoutGraph);
+    registerSubnetCommands(c);
+    registerAssetCommands(c);
     add("undo", "Undo", "Undoes the last graph change (edits made by the user in the GUI and by agents share one history).", schema({}), false, false, false, cmdUndo);
     add("redo", "Redo", "Redoes the last undone change.", schema({}), false, false, false, cmdRedo);
+    add("set_renderer", "Choose the CPU or GPU renderer",
+        "Selects the renderer used by previews, the viewport and the render nodes (img.render, img.rendervolume, scene renders): \"cpu\" is the deterministic "
+        "software renderer, \"gpu\" the hardware renderer (much faster for volumes and effect scenes; falls back to the CPU when no GPU is usable), \"auto\" picks "
+        "the GPU when available. Without 'backend' it only reports the current choice and the GPU device. The choice belongs to the running application, not to the project file.",
+        schema({{"backend", sEnum({"cpu", "gpu", "auto"}, "Renderer to use.")}}), false, false, true, cmdSetRenderer);
     add("set_frame", "Set the current frame", "Moves the timeline. Tools that take 'frame' default to this value.", schema({{"frame", sNum("Frame number.")}}, {"frame"}), false, false, true,
         cmdSetFrame);
 
@@ -923,8 +1011,9 @@ std::vector<CommandDef> buildCommands() {
     add("inspect_node", "Cook and inspect a node",
         "Cooks a node and returns a numeric summary of its output: geometry (point/primitive counts, bounds, attributes with value ranges), "
         "image (resolution, per-channel min/max/mean) or volume (resolution, bounds, value range), plus warnings and cook time. "
-        "Use it to verify a result without spending tokens on an image.",
-        schema({{"node", nodeRef}, {"frame", frameRef}, {"output", outputRef}}), true, false, true, cmdInspectNode);
+        "Use it to verify a result without spending tokens on an image. Nodes inside containers are given as a path (\"loop1/blur1\"); "
+        "inside a loop 'iteration' selects which pass is shown.",
+        schema({{"node", nodeRef}, {"frame", frameRef}, {"output", outputRef}, {"iteration", iterRef}}), true, false, true, cmdInspectNode);
     add("render_preview", "Render a preview image",
         "Renders what a node produces and returns it as a PNG so you can SEE the result. Images are shown directly (choose 'channels', "
         "'tile' = 2 to check seams); geometry and volumes are rendered with an orbit camera (auto-framed unless camera.distance is given). "
@@ -943,21 +1032,23 @@ std::vector<CommandDef> buildCommands() {
                 {"grid", sBool("Show the ground grid (default true).")},
                 {"channels", sEnum({"rgba", "rgb", "r", "g", "b", "a"}, "Image channels to show (default rgba over a checkerboard).")},
                 {"tile", sInt("Repeat an image NxN times to check tiling (1-4).")},
-                {"exposure", sNum("Image exposure in stops.")},
+                {"exposure", sNum("Exposure in stops for images and effect scenes (scenes: applied before bloom and tone mapping).")},
                 {"density_scale", sNum("Volume opacity multiplier (default 8).")},
                 {"background", sArr(sNum("component"), "[r, g, b] background colour (images: replaces the transparency checkerboard).")},
                 {"output", outputRef},
+                {"iteration", iterRef},
                 {"save_path", sStr("Also write the PNG to this file.")}}),
         true, false, true, cmdRenderPreview);
     add("get_geometry_data", "Read geometry attributes",
         "Returns rows of attribute values (a geometry spreadsheet) for points, vertices, primitives or detail. Paged with offset/limit.",
         schema({{"node", nodeRef}, {"frame", frameRef}, {"class", sEnum({"point", "vertex", "primitive", "detail"}, "Element class (default point).")},
                 {"attributes", sArr(sStr("Attribute name."), "Attributes to return (default all).")}, {"offset", sInt("First element (default 0).")},
-                {"limit", sInt("Number of elements (default 50, max 500).")}, {"output", outputRef}}),
+                {"limit", sInt("Number of elements (default 50, max 500).")}, {"output", outputRef}, {"iteration", iterRef}}),
         true, false, true, cmdGetGeometryData);
     add("sample_image", "Sample image pixels", "Returns linear RGBA values of an image node at the given UV positions ((0,0) = top-left).",
-        schema({{"node", nodeRef}, {"frame", frameRef}, {"uvs", sArr(sArr(sNum("u or v"), "[u, v]"), "UV positions (max 256).")}, {"output", outputRef}}, {"uvs"}), true, false, true,
-        cmdSampleImage);
+        schema({{"node", nodeRef}, {"frame", frameRef}, {"uvs", sArr(sArr(sNum("u or v"), "[u, v]"), "UV positions (max 256).")}, {"output", outputRef}, {"iteration", iterRef}},
+               {"uvs"}),
+        true, false, true, cmdSampleImage);
     add("evaluate_expression", "Evaluate an expression", "Evaluates a parameter-style expression (e.g. \"sin($T*2)*0.5+0.5\") at a frame. Handy for checking animation curves.",
         schema({{"expression", sStr("Expression source.")}, {"frame", frameRef}}, {"expression"}), true, false, true, cmdEvaluateExpression);
 

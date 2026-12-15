@@ -4,7 +4,7 @@
   "recipe": {
     "title": "Smoke Puff (Six-Way Lighting)",
     "category": "Flipbook",
-    "description": "A one-shot billowing smoke puff from a 3D smoke sim (puff_sim fed by an eroded, growing sphere source), rendered with a shared orthographic camera into a lit beauty flipbook (T_SmokePuff_SubUV8x8 + T_SmokePuff_MV motion vectors) and the two six-way lightmap atlases T_SmokePuff_SixWay_01 (RGB = right/top/back light, A = opacity) and T_SmokePuff_SixWay_02 (RGB = left/bottom/front, A = emission), both linear. Tweak puff_shape radius for size, puff_noise for lumpiness, puff_sim buoyancy/turbulence for motion and $SEED for a new variation. In UE5 play it as an 8x8 SubUV sprite in Niagara; a six-way material blends the six channels by the light direction in sprite space (dot the light vector with +X/+Y/+Z and -X/-Y/-Z and weight the channels), using _01.A as opacity."
+    "description": "A one-shot billowing smoke puff from a 3D smoke sim (puff_sim fed by an eroded, growing sphere source), rendered with a shared orthographic camera into a lit beauty flipbook (T_SmokePuff_SubUV8x8 + T_SmokePuff_MV motion vectors) and the two six-way lightmap atlases T_SmokePuff_SixWay_01 (RGB = right/top/back light, A = opacity) and T_SmokePuff_SixWay_02 (RGB = left/bottom/front, A = emission), both linear. Tweak puff_shape radius for size, puff_noise for lumpiness, puff_sim buoyancy/turbulence for motion and $SEED for a new variation. In UE5 play it as an 8x8 SubUV sprite in Niagara; a six-way material blends the six channels by the light direction in sprite space (dot the light vector with +X/+Y/+Z and -X/-Y/-Z and weight the channels), using _01.A as opacity. Quality: MacCormack advection, multigrid pressure and disturbance in puff_sim, x2 detail from puff_upres, jittered ray march with multiple scattering (beauty also gets forward scattering and a cool rim light), edge-padded atlases and high-quality motion vectors."
   },
   "settings": {
     "name": "SmokePuff",
@@ -27,7 +27,7 @@
         440.0,
         0.0
       ],
-      "comment": "buoyancy = how far it rises, turbulence/vorticity = billow detail, dissipation ramps 0.4 -> 6 after 40% of the range so the last frames fade to nothing.",
+      "comment": "MacCormack advection and the multigrid pressure solve keep the billows sharp; disturbance breaks the puff into lumps where there is smoke.",
       "params": {
         "resolution": 64,
         "size": [
@@ -78,7 +78,13 @@
         "boundary": "open",
         "seed": {
           "expr": "$SEED"
-        }
+        },
+        "advection": "maccormack",
+        "pressure_solver": "mgpcg",
+        "disturbance": 0.6,
+        "disturbance_block": 2,
+        "turbulence_octaves": 3,
+        "turbulence_mask": "density"
       },
       "inputs": {
         "source": [
@@ -189,12 +195,26 @@
           0.0,
           0.0,
           0.0
+        ],
+        "jitter": true,
+        "multi_scatter": 0.5,
+        "anisotropy": 0.2,
+        "light2_dir": [
+          0.7,
+          0.1,
+          0.7
+        ],
+        "light2_color": [
+          0.18,
+          0.2,
+          0.25,
+          1.0
         ]
       },
       "inputs": {
         "density": [
           {
-            "node": "puff_sim",
+            "node": "puff_upres",
             "output": "density"
           }
         ]
@@ -379,12 +399,14 @@
           0.0,
           0.0,
           0.0
-        ]
+        ],
+        "jitter": true,
+        "multi_scatter": 0.4
       },
       "inputs": {
         "density": [
           {
-            "node": "puff_sim",
+            "node": "puff_upres",
             "output": "density"
           }
         ]
@@ -490,12 +512,14 @@
           0.0,
           0.0,
           0.0
-        ]
+        ],
+        "jitter": true,
+        "multi_scatter": 0.4
       },
       "inputs": {
         "density": [
           {
-            "node": "puff_sim",
+            "node": "puff_upres",
             "output": "density"
           }
         ]
@@ -528,7 +552,9 @@
         "cell_width": 0,
         "cell_height": 0,
         "address": "clamp",
-        "mipmaps": true
+        "mipmaps": true,
+        "edge_padding": true,
+        "mv_quality": "high"
       },
       "inputs": {
         "image": [
@@ -567,7 +593,8 @@
         "cell_width": 0,
         "cell_height": 0,
         "address": "clamp",
-        "mipmaps": true
+        "mipmaps": true,
+        "edge_padding": true
       },
       "inputs": {
         "image": [
@@ -605,7 +632,8 @@
         "cell_width": 0,
         "cell_height": 0,
         "address": "clamp",
-        "mipmaps": true
+        "mipmaps": true,
+        "edge_padding": true
       },
       "inputs": {
         "image": [
@@ -615,6 +643,42 @@
           }
         ]
       }
+    },
+    {
+      "id": 10,
+      "name": "puff_upres",
+      "type": "vol.upres",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {
+        "scale": 2,
+        "detail": 0.75,
+        "warp": 0.5,
+        "regen_period": 10,
+        "start_frame": {
+          "expr": "$FSTART - 1"
+        },
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puff_sim",
+            "output": "density"
+          }
+        ],
+        "velocity": [
+          {
+            "node": "puff_sim",
+            "output": "velocity"
+          }
+        ]
+      },
+      "comment": "x2 resolution with detail advected by the sim velocity (renders get 128^3 detail from a 64^3 sim)."
     }
   ]
 }

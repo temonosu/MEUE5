@@ -1,5 +1,5 @@
-// out.vat — vertex animation textures (soft-body deformation and rigid pieces) for UE materials.
-// Spec: docs/spec/10-export-ue5.md REQ-EXPORT-013 and §6. Own format + bundled HLSL; the uv2 lookup and
+// out.vat — vertex animation textures (soft-body deformation, rigid pieces, fluid triangle soups) for UE materials.
+// Spec: docs/spec/10-export-ue5.md REQ-EXPORT-013 and §6; fluid mode docs/spec/20-liquids.md §4. Own format + bundled HLSL; the uv2 lookup and
 // the (x, z, y) x 100 axis mapping follow the SideFX Labs conventions (docs/research/ue5-formats.md §2).
 #include "export/export_internal.h"
 
@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 
 namespace vfx {
 namespace {
@@ -164,7 +165,429 @@ std::string hlslRigid(const std::string& name, int W, int H, int F, double fps, 
     return o.str();
 }
 
+// ---------------------------------------------------------------- fluid mode (changing topology)
+// Spec: docs/spec/20-liquids.md §4 (REQ-LIQUID-030). Triangle soup with a fixed budget of T triangles
+// (3T vertices); every frame stores absolute positions per vertex, unused slots collapse to a point.
+
+struct SoupFrame {
+    std::vector<Vec3> p, n; // 3 per triangle
+    std::vector<Vec4> c;    // 3 per triangle when colours are baked
+    BBox box;
+    size_t tris() const { return p.size() / 3; }
+};
+
+SoupFrame soupOf(const Geometry& g, bool colors) {
+    SoupFrame s;
+    std::vector<int32_t> tv;
+    g.triangleVertices(tv);
+    const Attribute* vN = g.vertices.find("N");
+    if (vN && (vN->type != AttribType::Float || vN->tupleSize < 3)) vN = nullptr;
+    std::vector<Vec3> pn;
+    if (!vN) pn = pointNormals(g);
+    AttribOwner cdOwner = AttribOwner::Point, aOwner = AttribOwner::Point;
+    const Attribute* cd = colors ? g.findPointOrVertex("Cd", &cdOwner) : nullptr;
+    const Attribute* al = colors ? g.findPointOrVertex("Alpha", &aOwner) : nullptr;
+    if (cd && cd->type != AttribType::Float) cd = nullptr;
+    if (al && al->type != AttribType::Float) al = nullptr;
+    s.p.reserve(tv.size());
+    s.n.reserve(tv.size());
+    for (size_t k = 0; k + 2 < tv.size(); k += 3) {
+        bool ok = true;
+        for (int j = 0; j < 3; ++j) {
+            const Vec3 q = g.P((size_t)g.vertexPoint[(size_t)tv[k + j]]);
+            ok = ok && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
+        }
+        if (!ok) continue;
+        for (int j = 0; j < 3; ++j) {
+            const size_t v = (size_t)tv[k + j], pt = (size_t)g.vertexPoint[v];
+            const Vec3 q = g.P(pt);
+            s.p.push_back(q);
+            s.box.expand(q);
+            s.n.push_back(vN ? normalize(vN->getVec3(v)) : pn[pt]);
+            if (colors) {
+                Vec4 c(1, 1, 1, 1);
+                if (cd) {
+                    const Vec3 rgb = cd->getVec3(cdOwner == AttribOwner::Vertex ? v : pt);
+                    c = Vec4(rgb, 1.0f);
+                }
+                if (al) c.w = al->getFloat(aOwner == AttribOwner::Vertex ? v : pt);
+                s.c.push_back(c);
+            }
+        }
+    }
+    return s;
+}
+
+// Vertex clustering: snap vertices to a grid of `cell` metres (cluster = mean position), drop
+// triangles that collapse. Clusters are numbered in first-use order (deterministic).
+SoupFrame clusterSoup(const SoupFrame& in, float cell) {
+    struct Cl {
+        Vec3 p, n;
+        Vec4 c;
+        int count = 0;
+    };
+    std::unordered_map<uint64_t, int> index;
+    std::vector<Cl> cl;
+    std::vector<int> of(in.p.size());
+    const Vec3 o = in.box.min;
+    for (size_t i = 0; i < in.p.size(); ++i) {
+        const Vec3 q = (in.p[i] - o) / cell;
+        const uint64_t key = ((uint64_t)(uint32_t)(int)std::floor(q.x) & 0x1fffff) | (((uint64_t)(uint32_t)(int)std::floor(q.y) & 0x1fffff) << 21) |
+                             (((uint64_t)(uint32_t)(int)std::floor(q.z) & 0x1fffff) << 42);
+        auto [it, fresh] = index.emplace(key, (int)cl.size());
+        if (fresh) cl.push_back({});
+        Cl& c = cl[(size_t)it->second];
+        c.p += in.p[i];
+        c.n += in.n[i];
+        if (!in.c.empty()) c.c += in.c[i];
+        ++c.count;
+        of[i] = it->second;
+    }
+    SoupFrame out;
+    for (size_t t = 0; t < in.tris(); ++t) {
+        const int a = of[3 * t], b = of[3 * t + 1], c = of[3 * t + 2];
+        if (a == b || b == c || a == c) continue;
+        for (int k : {a, b, c}) {
+            const Cl& q = cl[(size_t)k];
+            const Vec3 p = q.p / (float)q.count;
+            out.p.push_back(p);
+            out.n.push_back(normalize(q.n));
+            if (!in.c.empty()) out.c.push_back(q.c / (float)q.count);
+            out.box.expand(p);
+        }
+    }
+    return out;
+}
+
+std::string hlslFluid(const std::string& name, int W, int H, int R, int F, int V, double fps, float pmin, float pmax, Vec3 offset, bool normalized,
+                      bool loop, bool normals, bool colors) {
+    std::ostringstream o;
+    o << "// VFXTool vertex animation texture (fluid: changing topology) - " << name << "\n"
+      << "// Paste into a material Custom node (Output Type: CMOT Float3) and connect the result to World Position Offset.\n"
+      << "// Material settings: Tangent Space Normal = off if you use the normal texture; mesh imported with full-precision UVs,\n"
+      << "// degenerate triangles kept and bounds extended to the whole animation (see the mesh entry of the manifest).\n"
+      << "// Custom node inputs:\n"
+      << "//   UV2      float2  TexCoord[1] (the uv2 lookup set written into SM_" << name << "_VAT)\n"
+      << "//   LocalPos float3  Local Position (object space, cm)\n"
+      << "//   Frame    float   animation frame, e.g. Time * FPS (" << hnum(fps) << ") ; fractions are floored\n"
+      << "//   PosTex   Texture Object  T_" << name << "_VAT_Pos (sampler: nearest, clamp, no mips, sRGB off)\n"
+      << "// Layout: " << V << " vertices (" << V / 3 << " triangle slots), width " << W << ", height " << H << " = frames " << F
+      << " x rows_per_frame " << R << "; frame f lives in rows [f*R, f*R+R), frame 0 at the top.\n"
+      << "// Texels hold the vertex position in UE space (cm) relative to PositionOffset (the centre of the animation bounds;\n"
+      << "// absolute position = texel + PositionOffset)"
+      << (normalized ? ", normalised to 0..1 by PositionMin/Max.\n" : ", stored as half floats.\n")
+      << "// Unused triangle slots of a frame are collapsed to one point (zero area, not drawn).\n"
+      << "// WPO is in world space: for scaled/rotated actors transform the decoded position (Local -> World) before subtracting.\n\n";
+    o << "const float Frames = " << hnum(F) << ";\n"
+      << "const float RowsPerFrame = " << hnum(R) << ";\n"
+      << "const float TexHeight = " << hnum(H) << ";\n"
+      << "const float PositionMin = " << hnum(pmin) << ";\n"
+      << "const float PositionMax = " << hnum(pmax) << ";\n"
+      << "const float3 PositionOffset = float3(" << hnum(offset.x) << ", " << hnum(offset.y) << ", " << hnum(offset.z) << ");\n"
+      << (loop ? "float f = Frames > 0 ? fmod(floor(Frame), Frames) : 0;\nif (f < 0) f += Frames;\n"
+               : "float f = clamp(floor(Frame), 0, Frames - 1);\n")
+      << "float2 uv = UV2 + float2(0, f * RowsPerFrame / TexHeight);\n"
+      << "float3 p = PosTex.SampleLevel(PosTexSampler, uv, 0).rgb;\n";
+    if (normalized) o << "p = PositionMin + p * (PositionMax - PositionMin);\n";
+    o << "p += PositionOffset;\n";
+    o << "return p - LocalPos;\n";
+    if (normals)
+        o << "\n// ---- Normal (second Custom node, Output Type CMOT Float3, connect to Normal with Tangent Space Normal off):\n"
+          << "// inputs UV2, Frame, NrmTex (T_" << name << "_VAT_Nrm, nearest, clamp, no mips, sRGB off)\n"
+          << "// float f = ... (same frame logic as above);\n"
+          << "// float2 uv = UV2 + float2(0, f * RowsPerFrame / TexHeight);\n"
+          << "// return normalize(NrmTex.SampleLevel(NrmTexSampler, uv, 0).rgb * 2 - 1);\n";
+    if (colors)
+        o << "\n// ---- Colour (third Custom node, Output Type CMOT Float4; RGB = Cd (linear), A = Alpha):\n"
+          << "// inputs UV2, Frame, ColTex (T_" << name << "_VAT_Col, nearest, clamp, no mips, sRGB off)\n"
+          << "// float2 uv = UV2 + float2(0, f * RowsPerFrame / TexHeight);\n"
+          << "// return ColTex.SampleLevel(ColTexSampler, uv, 0);\n";
+    return o.str();
+}
+
+void exportVatFluid(CookContext& ctx, ExportSink& sink) {
+    const std::string base = baseName(ctx);
+    const std::string& node = ctx.node().name;
+    const bool exr = ctx.menuIs("position_format", "exr16");
+    const bool writeNormals = ctx.b("normals");
+    const bool writeColors = ctx.b("colors");
+    const bool loop = ctx.b("loop");
+    const int maxWidth = clampT(ctx.i("max_width"), 3, 8192);
+    const double step = ctx.params().d("frame_step");
+    const std::vector<double> frames = frameRange(ctx, ctx.params().d("start_frame"), ctx.params().d("end_frame"), step);
+    const int F = (int)frames.size();
+    if (F > 8192) ctx.fail("fluid VAT: " + std::to_string(F) + " frames do not fit in an 8192-texel texture; raise frame_step or shorten the range");
+
+    // Triangle budget: the parameter (0 = the largest frame), then the 8192-row texture limit. The cap is
+    // known before any frame is read, so every frame above it is decimated as soon as it is read: peak
+    // memory is bounded by budget x frames, not by input triangles x frames.
+    const size_t rowsMax = (size_t)(8192 / std::max(1, F));
+    const size_t texCap = rowsMax * (size_t)maxWidth / 3;
+    if (texCap == 0) ctx.fail("fluid VAT: no triangle fits the texture limits; raise max_width or frame_step");
+    const size_t requested = ctx.i("max_triangles") > 0 ? (size_t)ctx.i("max_triangles") : 0;
+    const size_t cap = requested > 0 ? std::min(requested, texCap) : texCap;
+    std::vector<SoupFrame> soup((size_t)F);
+    std::vector<size_t> before((size_t)F, 0);
+    size_t Tmax = 0;
+    auto decimate = [&](SoupFrame& s, size_t T) {
+        double edge = 0;
+        for (size_t t = 0; t < s.tris(); ++t) edge += length(s.p[3 * t + 1] - s.p[3 * t]);
+        float cell = (float)(edge / (double)s.tris()) * std::sqrt((float)s.tris() / (float)T);
+        SoupFrame d = clusterSoup(s, std::max(cell, 1e-6f));
+        for (int it = 0; it < 80 && d.tris() > T; ++it) {
+            if (ctx.cancelled()) ctx.fail("cancelled");
+            cell *= 1.25f;
+            d = clusterSoup(s, cell);
+        }
+        s = std::move(d);
+    };
+    for (int k = 0; k < F; ++k) {
+        if (ctx.cancelled()) ctx.fail("cancelled");
+        reportProgress(sink, 0.6f * (float)k / (float)F, "VAT " + base + ": frame " + std::to_string(frames[(size_t)k]));
+        GeometryPtr g = ctx.geoAt(0, frames[(size_t)k]);
+        if (!g) ctx.fail("input geometry missing at frame " + std::to_string(frames[(size_t)k]));
+        SoupFrame& s = soup[(size_t)k];
+        s = soupOf(*g, writeColors);
+        g.reset();
+        before[(size_t)k] = s.tris();
+        Tmax = std::max(Tmax, s.tris());
+        if (s.tris() > cap) decimate(s, cap);
+    }
+    if (Tmax == 0) ctx.fail("fluid VAT: the input has no triangles in the frame range (mesh the liquid first, e.g. geo.particlesurface)");
+
+    size_t T = requested > 0 ? requested : Tmax;
+    if (T > texCap) {
+        ctx.warn("fluid VAT: " + std::to_string(T) + " triangles x " + std::to_string(F) + " frames do not fit in an 8192-row texture of width " +
+                 std::to_string(maxWidth) + "; the budget is lowered to " + std::to_string(texCap) +
+                 " triangles (raise max_width or frame_step, shorten the range, or mesh coarser)");
+        T = texCap;
+    }
+    std::vector<double> decimated;
+    std::string decimatedText;
+    for (int k = 0; k < F; ++k) {
+        if (before[(size_t)k] <= T) continue;
+        decimated.push_back(frames[(size_t)k]);
+        if (decimated.size() <= 8)
+            decimatedText += (decimatedText.empty() ? "" : ", ") + std::to_string((int)std::lround(frames[(size_t)k])) + " (" + std::to_string(before[(size_t)k]) + " -> " +
+                             std::to_string(soup[(size_t)k].tris()) + ")";
+    }
+    if (!decimated.empty())
+        ctx.warn("fluid VAT: " + std::to_string(decimated.size()) + " frame(s) exceed the budget of " + std::to_string(T) +
+                 " triangles and were decimated by vertex clustering: frames " + decimatedText + (decimated.size() > 8 ? ", ..." : "") +
+                 ". Raise max_triangles or mesh the liquid coarser (voxel_size) to avoid it.");
+
+    const size_t V = 3 * T;
+    const int W = (int)std::min<size_t>(V, (size_t)maxWidth);
+    const int R = (int)((V + (size_t)W - 1) / (size_t)W);
+    const int H = F * R;
+    Image pos(W, H, Vec4(0, 0, 0, 1));
+    Image nrm, col;
+    if (writeNormals) nrm = Image(W, H, Vec4(0.5f, 0.5f, 1.0f, 1.0f));
+    if (writeColors) col = Image(W, H, Vec4(1, 1, 1, 1));
+    float pmin = 1e30f, pmax = -1e30f;
+    BBox animBox;
+    json perFrame = json::array();
+    Vec3 lastCentre(0);
+    for (int f = 0; f < F; ++f) {
+        const SoupFrame& s = soup[(size_t)f];
+        perFrame.push_back(s.tris());
+        if (s.box.valid()) lastCentre = s.box.center();
+        const Vec3 centre = toUnrealPosition(lastCentre);
+        for (size_t i = 0; i < V; ++i) {
+            const int c = (int)(i % (size_t)W), row = f * R + (int)(i / (size_t)W);
+            const bool used = i < s.p.size();
+            const Vec3 q = used ? toUnrealPosition(s.p[i]) : centre;
+            if (used) animBox.expand(q);
+            pos.set(c, row, Vec4(q, 1.0f));
+            if (writeNormals) nrm.set(c, row, Vec4(Vec3(0.5f) + toUnrealDirection(used ? s.n[i] : Vec3(0, 1, 0)) * 0.5f, 1.0f));
+            if (writeColors && used) {
+                const Vec4 cc = s.c[i];
+                col.set(c, row, Vec4(saturate(cc.x), saturate(cc.y), saturate(cc.z), saturate(cc.w)));
+            }
+        }
+    }
+    // Positions are stored relative to the centre of the animation bounds (position_offset), so the precision
+    // depends on the size of the liquid, not on how far it is from the origin: absolute half floats (exr16)
+    // lost cm at 100 m and saturated at 655 m. Half floats keep 11 significant bits (about |q| / 2048 cm),
+    // png16 1/65535 of the range. Padding texels after the last vertex of a frame are 0 (= the centre).
+    const bool normalized = !exr;
+    const Vec3 offset = animBox.valid() ? animBox.center() : Vec3(0);
+    for (int f = 0; f < F; ++f)
+        for (int r = 0; r < R; ++r)
+            for (int x = 0; x < W; ++x) {
+                float* px = pos.px(x, f * R + r);
+                const bool texel = (size_t)r * (size_t)W + (size_t)x < V;
+                for (int c = 0; c < 3; ++c) {
+                    px[c] = texel ? px[c] - offset[c] : 0.0f;
+                    pmin = std::min(pmin, px[c]);
+                    pmax = std::max(pmax, px[c]);
+                }
+            }
+    if (pmin > pmax) pmin = pmax = 0;
+    const float maxRel = std::max(std::abs(pmin), std::abs(pmax));
+    if (exr && maxRel > 65000.0f)
+        ctx.fail("fluid VAT: the liquid spans " + std::to_string((long long)std::lround(2 * maxRel)) +
+                 " cm, too large for half-float positions (exr16 saturates at 65504 cm from the centre); use position_format png16");
+    if (exr && maxRel > 2048.0f)
+        ctx.warn("fluid VAT: the liquid spans " + std::to_string((long long)std::lround(2 * maxRel)) + " cm; half-float positions (exr16) keep only about " +
+                 std::to_string((long long)std::lround(maxRel / 2048.0f)) + " cm near its edges. Use position_format png16 for finer positions");
+    if (normalized) {
+        float range = pmax - pmin;
+        if (range < 1e-6f) { pmax = pmin + 1.0f; range = 1.0f; }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                float* px = pos.px(x, y);
+                for (int c = 0; c < 3; ++c) px[c] = saturate((px[c] - pmin) / range);
+                px[3] = 1.0f;
+            }
+    }
+    if (ctx.cancelled()) ctx.fail("cancelled");
+    reportProgress(sink, 0.8f, "VAT " + base + ": writing textures");
+
+    const std::string posName = "T_" + base + "_VAT_Pos", nrmName = "T_" + base + "_VAT_Nrm", colName = "T_" + base + "_VAT_Col";
+    const std::string meshName = "SM_" + base + "_VAT", vatName = base + "_VAT";
+    const std::string posFile = posName + (exr ? ".exr" : ".png"), nrmFile = nrmName + ".png", colFile = colName + ".png";
+    const std::string meshFile = meshName + ".glb", jsonFile = vatName + ".json", hlslFile = vatName + ".ush";
+    auto dataTexMeta = [&](const std::string& assetName, const Image& img, const std::string& format, const std::string& compression,
+                           const std::string& role, const std::string& lodGroup) {
+        json m = textureMeta(assetName, node, img, format, 4, false, compression, "clamp", false, role);
+        m["filter"] = "nearest";
+        m["lod_group"] = lodGroup;
+        m["vat"] = true;
+        return m;
+    };
+    {
+        ImageWriteOptions wo;
+        wo.format = exr ? ImageFileFormat::EXR16 : ImageFileFormat::PNG16;
+        wo.channels = 4;
+        const std::string path = joinPath(sink.directory, posFile);
+        writeImageOrFail(ctx, path, pos, wo);
+        sink.add(path, "texture", dataTexMeta(posName, pos, exr ? "exr16" : "png16", "hdr", "vat_position", "16bit_data"));
+    }
+    if (writeNormals) {
+        ImageWriteOptions wo;
+        wo.format = ImageFileFormat::PNG8;
+        wo.channels = 4;
+        const std::string path = joinPath(sink.directory, nrmFile);
+        writeImageOrFail(ctx, path, nrm, wo);
+        sink.add(path, "texture", dataTexMeta(nrmName, nrm, "png8", "vector_displacement", "vat_normal", "8bit_data"));
+    }
+    if (writeColors) {
+        ImageWriteOptions wo;
+        wo.format = ImageFileFormat::PNG8;
+        wo.channels = 4;
+        const std::string path = joinPath(sink.directory, colFile);
+        writeImageOrFail(ctx, path, col, wo);
+        sink.add(path, "texture", dataTexMeta(colName, col, "png8", "vector_displacement", "vat_color", "8bit_data"));
+    }
+
+    // Rest mesh: T independent triangles. Slots used at frame 0 sit at their frame-0 position, the
+    // others are 1 cm triangles at the centre (never degenerate, so importers keep them).
+    auto mesh = std::make_shared<Geometry>();
+    mesh->addPoints(V);
+    Attribute& N = mesh->points.addFloat("N", 3);
+    Attribute& uv = mesh->points.addFloat("uv", 2);
+    Attribute& uv2 = mesh->points.addFloat("uv2", 2);
+    const SoupFrame& s0 = soup[0];
+    const Vec3 c0 = s0.box.valid() ? s0.box.center() : (animBox.valid() ? Vec3(animBox.center().x, animBox.center().z, animBox.center().y) * 0.01f : Vec3(0));
+    for (size_t i = 0; i < V; ++i) {
+        const bool used = i < s0.p.size();
+        const int k = (int)(i % 3);
+        const Vec3 p = used ? s0.p[i] : c0 + (k == 1 ? Vec3(0.01f, 0, 0) : k == 2 ? Vec3(0, 0, 0.01f) : Vec3(0));
+        mesh->setP(i, p);
+        N.setVec3(i, used ? s0.n[i] : Vec3(0, 1, 0));
+        uv.setVec2(i, Vec2(0, 0));
+        uv2.setVec2(i, Vec2(((float)(i % (size_t)W) + 0.5f) / (float)W, ((float)(i / (size_t)W) + 0.5f) / (float)H));
+    }
+    for (size_t t = 0; t < T; ++t) mesh->addTriangle((int)(3 * t), (int)(3 * t + 1), (int)(3 * t + 2));
+    if (!animBox.valid()) animBox.expand(Vec3(0));
+    {
+        MeshWriteOptions mo;
+        mo.name = meshName;
+        const std::vector<uint8_t> bytes = encodeGlb(*mesh, mo);
+        const std::string path = joinPath(sink.directory, meshFile);
+        writeBytesOrFail(ctx, path, bytes.data(), bytes.size());
+        json m = json::object();
+        m["name"] = meshName;
+        m["node"] = node;
+        m["format"] = "glb";
+        m["vertices"] = V;
+        m["triangles"] = T;
+        m["has_vertex_colors"] = false;
+        m["uv_sets"] = 2;
+        const BBox b = mesh->bounds();
+        m["bounds_min"] = vec3Json(toUnrealPosition(b.min));
+        m["bounds_max"] = vec3Json(toUnrealPosition(b.max));
+        m["vat"] = true;
+        m["vat_uv_channel"] = 1;
+        m["vat_mode"] = "fluid";
+        m["vat_bounds_min"] = vec3Json(animBox.min);
+        m["vat_bounds_max"] = vec3Json(animBox.max);
+        sink.add(path, "mesh", m);
+    }
+
+    const double fps = ctx.fps() / step;
+    json vat = json::object();
+    vat["mode"] = "fluid";
+    vat["frames"] = F;
+    vat["fps"] = fps;
+    vat["width"] = W;
+    vat["height"] = H;
+    vat["rows_per_frame"] = R;
+    vat["vertices"] = V;
+    vat["triangles"] = T;
+    vat["triangles_per_frame"] = perFrame;
+    vat["position_texture"] = posFile;
+    vat["normal_texture"] = writeNormals ? json(nrmFile) : json(nullptr);
+    vat["color_texture"] = writeColors ? json(colFile) : json(nullptr);
+    vat["mesh"] = meshFile;
+    vat["positions"] = "absolute";
+    vat["position_min"] = pmin;
+    vat["position_max"] = pmax;
+    vat["position_offset"] = vec3Json(offset);
+    vat["normalized"] = normalized;
+    vat["loop"] = loop;
+    vat["frame_start"] = frames.front();
+    vat["frame_step"] = step;
+    vat["units"] = "cm";
+    vat["space"] = "unreal";
+    vat["bounds_min"] = vec3Json(animBox.min);
+    vat["bounds_max"] = vec3Json(animBox.max);
+    vat["decimated_frames"] = decimated;
+    vat["hlsl"] = hlslFile;
+    const std::string jtext = vat.dump(2) + "\n";
+    const std::string jpath = joinPath(sink.directory, jsonFile);
+    writeBytesOrFail(ctx, jpath, jtext.data(), jtext.size());
+
+    const std::string hlsl = hlslFluid(base, W, H, R, F, (int)V, fps, pmin, pmax, offset, normalized, loop, writeNormals, writeColors);
+    const std::string hpath = joinPath(sink.directory, hlslFile);
+    writeBytesOrFail(ctx, hpath, hlsl.data(), hlsl.size());
+    json hm = json::object();
+    hm["name"] = vatName + "_HLSL";
+    hm["node"] = node;
+    hm["role"] = "vat_hlsl";
+    sink.add(hpath, "data", hm);
+
+    json meta = vat;
+    meta["name"] = vatName;
+    meta["node"] = node;
+    json files = json::object();
+    files["position_texture"] = posFile;
+    if (writeNormals) files["normal_texture"] = nrmFile;
+    if (writeColors) files["color_texture"] = colFile;
+    files["mesh"] = meshFile;
+    files["meta"] = jsonFile;
+    files["hlsl"] = hlslFile;
+    meta["files"] = files;
+    sink.add(jpath, "vat", meta);
+    reportProgress(sink, 1.0f, "VAT " + base + " written");
+}
+
 void exportVat(CookContext& ctx, ExportSink& sink) {
+    if (ctx.menuIs("mode", "fluid")) {
+        exportVatFluid(ctx, sink);
+        return;
+    }
     const std::string base = baseName(ctx);
     const std::string& node = ctx.node().name;
     const bool soft = ctx.menuIs("mode", "soft");
@@ -422,19 +845,23 @@ NodeTypeDef makeOutVat() {
     d.description =
         "Bakes animated geometry into vertex animation textures for UE: position (and normal or rotation) textures, a rest "
         "StaticMesh SM_<name>_VAT.glb with a uv2 lookup set, a <name>_VAT.json description and an HLSL snippet for a material "
-        "Custom node that drives World Position Offset. soft = fixed-topology deformation, rigid = pieces (piece attribute).";
+        "Custom node that drives World Position Offset. soft = fixed-topology deformation, rigid = pieces (piece attribute), "
+        "fluid = meshes whose triangle count changes per frame (liquid surfaces), baked as a fixed-size triangle soup.";
     d.inputs = {geoIn()};
     d.outputs = {geoOut()};
     d.params = {
         P::String("name", "").tip("Base name (T_<name>_VAT_Pos, SM_<name>_VAT, <name>_VAT.json). Empty = node name."),
-        P::Menu("mode", {"soft", "rigid"}, 0).tip("soft = per-point offsets (constant point count); rigid = per-piece centroid + rotation (needs 'piece')."),
+        P::Menu("mode", {"soft", "rigid", "fluid"}, 0)
+            .tip("soft = per-point offsets (constant point count); rigid = per-piece centroid + rotation (needs 'piece'); fluid = triangle soup whose triangle count may change every frame (liquids)."),
         P::Float("start_frame", 0).range(0, 240).expr("$FSTART").tip("First baked frame; also the rest pose."),
         P::Float("end_frame", 63).range(0, 240).expr("$FEND").tip("Last baked frame (inclusive)."),
         P::Float("frame_step", 1).range(0.25, 8).tip("Frames between baked samples."),
-        P::Menu("position_format", {"exr16", "png16"}, 0).tip("exr16 = raw half-float centimetres; png16 = 16-bit normalised by position_min/max."),
+        P::Menu("position_format", {"exr16", "png16"}, 0).tip("exr16 = raw half-float centimetres (fluid mode: both formats store positions relative to the centre of the animation bounds, position_offset); png16 = 16-bit normalised by position_min/max."),
         P::Bool("normals", true).tip("soft mode: also bake a normal texture (png8, 0.5 + 0.5 * N in UE space)."),
         P::Int("max_width", 4096).hardRange(1, 8192).tip("Maximum texture width; more points wrap onto extra rows per frame."),
         P::Bool("loop", false).tip("Recorded in the meta / HLSL: wrap the frame index instead of clamping at the last frame."),
+        P::Int("max_triangles", 0).hardRange(0, 2000000).tip("fluid mode: triangle budget (0 = the largest frame). Frames above it are decimated by vertex clustering (warning)."),
+        P::Bool("colors", false).tip("fluid mode: also bake Cd / Alpha into a colour texture T_<name>_VAT_Col."),
     };
     d.cook = [](CookContext& ctx) { ctx.setOutput(ctx.input(0)); };
     d.exportFn = exportVat;

@@ -1,4 +1,5 @@
-// sim.smoke2d — 2D Stable Fluids smoke / fire. Spec: docs/spec/08-nodes-sim-volume.md §C1 REQ-SIM-002
+// sim.smoke2d — 2D smoke / fire solver. Spec: docs/spec/08-nodes-sim-volume.md §C1 REQ-SIM-002, REQ-SIM-010..020;
+// design notes: docs/spec/21-quality.md.
 // The grid is width x height cells (one per output pixel) with square cells; the longest image side is
 // one domain unit, so for square images domain units are UV units. Grid y = image row (down).
 #include "core/hash.h"
@@ -6,12 +7,14 @@
 #include "core/parallel.h"
 #include "core/sim.h"
 #include "nodes/sim/fluid.h"
+#include "nodes/sim/smoke_common.h"
 
 namespace vfx {
 namespace {
 
 struct Smoke2DState {
     fluid::Grid grid;
+    uint32_t steps = 0;
 };
 
 // buoyancy = 1 and temperature = 1 give kLift UV/s^2 of lift: a default plume crosses the image in ~2 s.
@@ -30,6 +33,7 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
     const float timeScale = clampT(p.f("time_scale"), 0.0f, 10.0f);
     const float dt = (float)(timeScale / fps / substeps);
     const uint32_t seed = (uint32_t)p.i("seed");
+    g.cancelled = [&ctx] { return ctx.cancelled(); };
 
     ImagePtr srcImg = ctx.imageAt(0, frame), velImg = ctx.imageAt(1, frame), colImg = ctx.imageAt(2, frame);
     const size_t nc = g.cellCount();
@@ -55,6 +59,9 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
     const bool injectVel = srcVelUV.x != 0 || srcVelUV.y != 0;
     const Vec2 wind = p.v2("wind");
     const float turbulence = p.f("turbulence"), turbScale = std::max(0.01f, p.f("turbulence_scale"));
+    const float noiseScale = clampT(p.f("source_noise_scale"), 0.01f, 100.0f);
+    const float expansion = clampT(p.f("source_expansion"), -100.0f, 100.0f);
+    const int turbMask = p.menu("turbulence_mask");
 
     fluid::StepParams sp;
     sp.dt = dt;
@@ -67,10 +74,17 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
     sp.dissipation = p.f("dissipation");
     sp.cooling = p.f("cooling");
     sp.iterations = clampT(p.i("pressure_iterations"), 0, 1000);
+    smoke::readSolverParams(p, sp, kLift);
+    sp.seed = seed;
+    const bool combustion = sp.combustion.enabled;
+    const float srcFuel = std::max(0.0f, p.f("source_fuel"));
+    if (combustion && g.fuel.size() != nc) g.fuel.assign(nc, 0.0f);
+    if (combustion && g.flame.size() != nc) g.flame.assign(nc, 0.0f);
 
     // Turbulence noise: an integer number of cells across each axis when wrapping keeps it tileable.
     NoiseParams np;
-    np.octaves = 2;
+    np.octaves = clampT(p.i("turbulence_octaves"), 1, 8);
+    np.gain = clampT(p.f("turbulence_roughness"), 0.0f, 1.0f);
     np.seed = seed;
     Vec2 freq(turbScale * L.x, turbScale * L.y);
     if (g.bnd[0] == fluid::Bound::Wrap) { // integer lattice periods keep the noise tileable
@@ -86,6 +100,7 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
         const float t = (float)(((double)frame - 1.0 + (sub + 1.0) / substeps) / fps);
         // --- sources
         bool anyWeight = false;
+        if (expansion != 0) g.divergence.assign(nc, 0.0f);
         parallelFor(0, (int64_t)nc, 4096, [&](int64_t b, int64_t e) {
             for (int64_t i = b; i < e; ++i) {
                 const Vec2 uv = uvOf((size_t)i);
@@ -100,7 +115,7 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
                     if (radius <= 0) m = 0;
                 }
                 if (m > 0 && noiseAmt > 0) {
-                    const float k = 1.5f / std::max(radius, 4.0f * hc);
+                    const float k = 1.5f / std::max(radius, 4.0f * hc) * noiseScale;
                     const float nz = perlin3(uv.x * L.x * k, uv.y * L.y * k, t * 3.0f, 0, 0, 0, seed);
                     m *= saturate(1.0f - noiseAmt * (0.5f + 0.5f * nz) * 1.5f);
                 }
@@ -108,6 +123,8 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
                 if (m <= 0) continue;
                 g.density[i] = std::max(g.density[i], m * srcDensity);
                 g.temperature[i] = srcTemp >= 0 ? std::max(g.temperature[i], m * srcTemp) : std::min(g.temperature[i], m * srcTemp);
+                if (combustion) g.fuel[i] = std::max(g.fuel[i], m * srcFuel);
+                if (expansion != 0) g.divergence[i] = expansion * saturate(m);
                 if (injectVel) { weight[i] = saturate(m); target[i] = srcVel; }
             }
         });
@@ -132,32 +149,43 @@ void stepSmoke2D(CookContext& ctx, Smoke2DState& s, int frame) {
             parallelFor(0, (int64_t)nc, 1024, [&](int64_t b, int64_t e) {
                 for (int64_t i = b; i < e; ++i) {
                     const Vec2 uv = uvOf((size_t)i);
+                    const float mask = turbMask == 1 ? saturate(g.density[i]) : turbMask == 2 ? saturate(g.temperature[i])
+                                     : turbMask == 3 ? (g.flame.size() == nc ? saturate(g.flame[i]) : 0.0f) : 1.0f;
+                    if (mask <= 0) { turb[i] = Vec3(0); continue; }
                     const Vec3 n = fractalNoise3v(np, Vec3(uv.x * freq.x, uv.y * freq.y, t));
-                    turb[i] = Vec3(n.x * L.x, n.y * L.y, 0) * turbulence;
+                    turb[i] = Vec3(n.x * L.x, n.y * L.y, 0) * (turbulence * mask);
                 }
             });
             extra = &turb;
         }
+        sp.stepIndex = s.steps++;
         fluid::step(g, sp, extra);
+        if (g.lastSolve.cancelled || ctx.cancelled()) ctx.fail("cancelled"); // simulate<> discards the half-stepped grid
     }
 }
 
 void cookSmoke2D(CookContext& ctx) {
     const int W = clampT(ctx.i("width"), 1, 4096), H = clampT(ctx.i("height"), 1, 4096);
+    smoke::checkMemory(ctx, (size_t)W * H, "width / height");
     const fluid::Bound bnd = boundFromMenu(ctx.menu("boundary"));
+    const int bottom = ctx.menu("boundary_bottom");
     const int startFrame = (int)std::lround(clampT(ctx.f("start_frame"), -1e6f, 1e6f));
     const Smoke2DState& s = simulate<Smoke2DState>(
         ctx, startFrame,
         [&](Smoke2DState& st) {
             const float hc = 1.0f / (float)std::max(W, H);
             st.grid.init(W, H, 1, Vec3(hc), bnd, bnd, fluid::Bound::Closed);
+            if (bottom == 1) st.grid.setSide(1, true, fluid::Bound::Open); // image bottom = +y (high side)
+            if (bottom == 2) st.grid.setSide(1, true, fluid::Bound::Closed);
         },
         [&](Smoke2DState& st, int frame) { stepSmoke2D(ctx, st, frame); });
 
     const fluid::Grid& g = s.grid;
     const int gw = g.n[0], gh = g.n[1];
     const Vec2 L((float)gw * g.h[0], (float)gh * g.h[1]);
-    auto dens = std::make_shared<Image>(gw, gh), vel = std::make_shared<Image>(gw, gh), temp = std::make_shared<Image>(gw, gh);
+    auto dens = std::make_shared<Image>(gw, gh), vel = std::make_shared<Image>(gw, gh), temp = std::make_shared<Image>(gw, gh),
+         flame = std::make_shared<Image>(gw, gh);
+    const bool hasFlame = g.flame.size() == g.cellCount();
     parallelFor(0, gh, 16, [&](int64_t y0, int64_t y1) {
         for (int y = (int)y0; y < (int)y1; ++y)
             for (int x = 0; x < gw; ++x) {
@@ -166,12 +194,15 @@ void cookSmoke2D(CookContext& ctx) {
                 const Vec3 v = g.cellVelocity(x, y, 0);
                 dens->set(x, y, Vec4(d, d, d, saturate(d)));
                 temp->set(x, y, Vec4(t, t, t, 1));
+                const float f = hasFlame ? g.flame[i] : 0.0f;
+                flame->set(x, y, Vec4(f, f, f, 1));
                 vel->set(x, y, Vec4(0.5f + 0.5f * v.x / L.x, 0.5f + 0.5f * v.y / L.y, 0, 1));
             }
     });
     ctx.setOutput(0, dens);
     ctx.setOutput(1, vel);
     ctx.setOutput(2, temp);
+    ctx.setOutput(3, flame);
 }
 
 NodeTypeDef makeSmoke2D() {
@@ -180,14 +211,15 @@ NodeTypeDef makeSmoke2D() {
     d.label = "Smoke 2D";
     d.category = "Simulation";
     d.description =
-        "2D smoke / fire simulation (Stable Fluids: semi-Lagrangian advection, pressure projection, buoyancy, vorticity "
-        "confinement). Hot smoke rises towards the top of the image. Use the density output for flipbooks / SubUV "
-        "textures, velocity (RG = 0.5 + 0.5 v, UV/s) as a motion/flow map and temperature to drive fire colour.";
+        "2D smoke / fire simulation (semi-Lagrangian or MacCormack advection, SOR or multigrid-CG pressure projection, "
+        "buoyancy, vorticity confinement, optional combustion, disturbance and shredding). Hot smoke rises towards the top "
+        "of the image. Use the density output for flipbooks / SubUV textures, velocity (RG = 0.5 + 0.5 v, UV/s) as a "
+        "motion/flow map, temperature and flame to drive fire colour.";
     d.inputs = {imageIn("source", true), imageIn("velocity", true), imageIn("collision", true)};
     d.inputs[0].help = "Density source (luminance); may be animated. Replaces the built-in circular source.";
     d.inputs[1].help = "Velocity source as an RG flow map (0.5 = zero, UV/s). Non-zero pixels drive the flow.";
     d.inputs[2].help = "Obstacles: pixels with luminance > 0.5 are solid.";
-    d.outputs = {imageOut("density"), imageOut("velocity"), imageOut("temperature")};
+    d.outputs = {imageOut("density"), imageOut("velocity"), imageOut("temperature"), imageOut("flame")};
     d.params = {
         P::Int("width", 256).hardRange(1, 4096).tip("Simulation grid width = output width in pixels."),
         P::Int("height", 256).hardRange(1, 4096).tip("Simulation grid height = output height in pixels."),
@@ -214,6 +246,7 @@ NodeTypeDef makeSmoke2D() {
             .tip("open: smoke leaves the image; closed: solid walls; wrap: periodic (tileable result)."),
         P::Int("seed", 0).range(0, 1000).tip("Random seed for the source and turbulence noise."),
     };
+    smoke::appendQualityParams(d.params, false);
     d.time = TimeBehavior::Dependent;
     d.cook = cookSmoke2D;
     return d;

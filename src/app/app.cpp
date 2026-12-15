@@ -42,8 +42,30 @@ std::string formatMs(double ms) {
 
 // ---------------------------------------------------------------- construction
 
+bool resolveRendererChoice(const std::string& arg, const char* env, RenderBackend& out, std::string* error) {
+    std::string choice = arg;
+    const char* from = "--renderer";
+    if (choice.empty() && env && *env) {
+        choice = env;
+        from = "VFXTOOL_RENDERER";
+    }
+    if (choice.empty()) {
+        out = RenderBackend::Auto;
+        return true;
+    }
+    if (!parseRenderBackend(choice, out)) {
+        if (error) *error = std::string(from) + " must be cpu, gpu or auto (got '" + choice + "')";
+        return false;
+    }
+    return true;
+}
+
 App::App(GLFWwindow* window, const Options& opt) : window_(window), opt_(opt) {
     screenshotMode = opt.headless();
+    // Renderer preference (REQ-GUI-013). Probing the GPU creates its off-screen context; the window's
+    // context is made current again afterwards.
+    setRenderBackend(opt.renderer);
+    refreshRendererInfo();
     ImGuiIO& io = ImGui::GetIO();
     if (opt.headless()) {
         io.IniFilename = nullptr; // tests always use the default layout and never touch the user's settings
@@ -94,6 +116,43 @@ std::string App::windowTitle() const {
     return t;
 }
 
+// ---------------------------------------------------------------- renderer (REQ-GUI-013)
+
+void App::refreshRendererInfo() {
+    shownBackend_ = renderBackend();
+    if (renderBackend() == RenderBackend::Cpu) gpu_ = GpuInfo(); // (no probe: the GPU context is only made when asked for)
+    else gpu_ = gpuInfo();
+    if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
+}
+
+bool App::setRenderer(RenderBackend b) {
+    CommandResult r;
+    const bool ok = run("set_renderer", {{"backend", renderBackendName(b)}}, &r);
+    if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
+    if (!ok) return false;
+    refreshRendererInfo();
+    view_.dirty = true; // the cook cache was cleared: draw again with the new renderer
+    view_.fallback.clear();
+    if (r.data.contains("warning")) status(r.data["warning"].get<std::string>(), true);
+    else status("Renderer: " + rendererLabel());
+    return true;
+}
+
+std::string App::rendererLabel() const {
+    const RenderBackend pref = renderBackend();
+    if (pref == RenderBackend::Cpu) return "CPU";
+    std::string active = gpu_.available ? "GPU" + (gpu_.device.empty() ? std::string() : " " + gpu_.device) : "CPU";
+    return std::string(pref == RenderBackend::Auto ? "auto: " : "gpu: ") + active;
+}
+
+std::string App::rendererNote() const {
+    const RenderBackend pref = renderBackend();
+    if (pref == RenderBackend::Cpu) return {};
+    if (!view_.fallback.empty()) return "GPU fallback -> CPU: " + view_.fallback;
+    if (pref == RenderBackend::Gpu && !gpu_.available) return "GPU unavailable -> CPU: " + (gpu_.reason.empty() ? std::string("no usable GPU") : gpu_.reason);
+    return {};
+}
+
 // ---------------------------------------------------------------- selection / status
 
 void App::select(NodeId id, bool additive) {
@@ -113,8 +172,8 @@ void App::clearSelection() {
 }
 
 Node* App::paramNode() {
-    if (Node* n = session_.graph().find(primary)) return n;
-    return session_.graph().find(session_.graph().displayNode);
+    if (Node* n = viewGraph().find(primary)) return n;
+    return viewGraph().find(viewGraph().displayNode);
 }
 
 void App::status(const std::string& msg, bool error) {
@@ -161,15 +220,24 @@ bool App::wantsRedraw() const {
 void App::frame() {
     if (redrawFrames_ > 0) --redrawFrames_;
     if (mcp_ && mcp_->pump() > 0) redrawFrames_ = std::max(redrawFrames_, 3);
+    // The renderer can change without the menu (an agent's set_renderer, which leaves the graph alone):
+    // probe the GPU again and draw the picture again with the renderer now chosen (REQ-GUI-013).
+    if (renderBackend() != shownBackend_) {
+        refreshRendererInfo();
+        view_.dirty = true;
+        view_.fallback.clear();
+        redrawFrames_ = std::max(redrawFrames_, 3);
+    }
     // A popup opened by this frame's input (context menu, add-node popup, a dialog) is only visible from
     // the next frame on, and hover / focus changes settle a frame late too: draw a few more frames after
     // any input instead of sleeping until the next event.
     if (GImGui->InputEventsTrail.Size > 0) redrawFrames_ = std::max(redrawFrames_, 3);
 
     // Drop selections of nodes that no longer exist (undo, MCP delete, open).
+    validateViewPath();
     for (auto it = selection.begin(); it != selection.end();)
-        it = session_.graph().find(*it) ? std::next(it) : selection.erase(it);
-    if (primary && !session_.graph().find(primary)) primary = selection.empty() ? 0 : *selection.begin();
+        it = viewGraph().find(*it) ? std::next(it) : selection.erase(it);
+    if (primary && !viewGraph().find(primary)) primary = selection.empty() ? 0 : *selection.begin();
     if (session_.changeCount() != lastChange_) {
         lastChange_ = session_.changeCount();
         redrawFrames_ = std::max(redrawFrames_, 2);
@@ -177,6 +245,10 @@ void App::frame() {
 
     tickPlayback();
     handleShortcuts();
+    if (!focusPanel_.empty()) {
+        ImGui::SetWindowFocus(focusPanel_.c_str());
+        focusPanel_.clear();
+    }
     paramWidgets_ = 0;
 
     drawMenuBar();
@@ -192,9 +264,12 @@ void App::frame() {
     if (showTimeline) drawTimeline();
     if (showInspector) drawInspector();
     if (showActivity) drawActivity();
+    if (showAssets) drawAssets();
     if (showGuide) drawGuide();
     if (showDemo) ImGui::ShowDemoWindow(&showDemo);
     drawConfirmDialogs();
+    drawPlayblastPopup();
+    drawSaveAssetPopup();
     fileDialog.draw();
 }
 
@@ -230,12 +305,13 @@ void App::buildDefaultLayout(unsigned int dockspace) {
     ImGui::DockBuilderDockWindow("Viewport", viewport);
     ImGui::DockBuilderDockWindow("Inspector", side);
     ImGui::DockBuilderDockWindow("Activity", side);
+    ImGui::DockBuilderDockWindow("Assets", side);
     ImGui::DockBuilderDockWindow("Timeline", timeline);
     ImGui::DockBuilderDockWindow("Node Graph", bottom);
     ImGui::DockBuilderDockWindow("Parameters", right);
     if (ImGuiDockNode* t = ImGui::DockBuilderGetNode(timeline)) t->LocalFlags |= ImGuiDockNodeFlags_NoTabBar | ImGuiDockNodeFlags_NoResizeY;
     ImGui::DockBuilderFinish(dockspace);
-    showGraph = showParams = showViewport = showTimeline = showInspector = showActivity = true;
+    showGraph = showParams = showViewport = showTimeline = showInspector = showActivity = showAssets = true;
 }
 
 // ---------------------------------------------------------------- menu bar
@@ -294,7 +370,7 @@ void App::drawMenuBar() {
         ImGui::Separator();
         if (menuItemRec("Edit", "Delete", "Del", false, !selection.empty())) deleteSelection();
         if (menuItemRec("Edit", "Auto Layout")) {
-            run("layout_graph", json::object());
+            run("layout_graph", viewPath_.empty() ? json::object() : json{{"parent", viewParentPath()}});
             frameGraph();
         }
         if (menuItemRec("Edit", "Frame All", "F")) frameGraph();
@@ -323,7 +399,10 @@ void App::drawMenuBar() {
         menuItemRec("View", "Timeline", nullptr, &showTimeline);
         menuItemRec("View", "Inspector", nullptr, &showInspector);
         menuItemRec("View", "Activity", nullptr, &showActivity);
+        menuItemRec("View", "Assets", nullptr, &showAssets);
         menuItemRec("View", "Guide", nullptr, &showGuide);
+        ImGui::Separator();
+        drawRendererMenu();
         ImGui::Separator();
         if (menuItemRec("View", "Reset Layout")) requestLayoutReset();
         menuItemRec("View", "ImGui Demo (debug)", nullptr, &showDemo);
@@ -393,6 +472,22 @@ void App::drawMenuBar() {
     ImGui::EndMainMenuBar();
 }
 
+void App::drawRendererMenu() {
+    if (!beginMenuRec("Renderer")) return;
+    const RenderBackend pref = renderBackend();
+    if (menuItemRec("Renderer", "CPU", nullptr, pref == RenderBackend::Cpu) && pref != RenderBackend::Cpu) setRenderer(RenderBackend::Cpu);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Software renderer: deterministic, the reference picture");
+    if (menuItemRec("Renderer", "GPU", nullptr, pref == RenderBackend::Gpu) && pref != RenderBackend::Gpu) setRenderer(RenderBackend::Gpu);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hardware renderer; falls back to the CPU when no GPU is usable");
+    if (menuItemRec("Renderer", "Auto", nullptr, pref == RenderBackend::Auto) && pref != RenderBackend::Auto) setRenderer(RenderBackend::Auto);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("GPU when available, otherwise CPU");
+    ImGui::Separator();
+    if (pref == RenderBackend::Cpu) ImGui::TextDisabled("GPU not probed (CPU selected)");
+    else if (gpu_.available) ImGui::TextDisabled("GPU: %s%s%s", gpu_.device.c_str(), gpu_.api.empty() ? "" : "  ·  ", gpu_.api.c_str());
+    else ImGui::TextDisabled("GPU unavailable: %s", gpu_.reason.empty() ? "no usable GPU" : gpu_.reason.c_str());
+    ImGui::EndMenu();
+}
+
 // ---------------------------------------------------------------- status bar
 
 void App::drawStatusBar() {
@@ -406,12 +501,28 @@ void App::drawStatusBar() {
             if (session_.dirty()) name += " *";
             ImGui::TextUnformatted(name.c_str());
             ImGui::TextDisabled("|");
-            ImGui::Text("%zu nodes", session_.graph().nodes().size());
+            if (viewPath_.empty()) ImGui::Text("%zu nodes", session_.graph().nodes().size());
+            else ImGui::Text("%zu nodes in %s", viewGraph().nodes().size(), viewParentPath().c_str());
             ImGui::TextDisabled("|");
             ImGui::Text("cache %s", formatBytes(session_.evaluator().cacheBytes()).c_str());
             ImGui::TextDisabled("|");
             ImGui::Text("frame %g", session_.frame());
             ImGui::TextDisabled("|");
+            {
+                const std::string label = rendererLabel(), note = rendererNote();
+                ImGui::Text("renderer %s", label.c_str());
+                testRecordText("status:renderer", label);
+                testRecordText("status:renderer_note", note);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("View > Renderer: CPU / GPU / Auto");
+                if (!note.empty()) {
+                    const size_t colon = note.find(':');
+                    ImGui::TextColored(kColWarning, "%s", note.substr(0, colon).c_str());
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", note.c_str());
+                } else if (renderBackend() == RenderBackend::Auto && !gpu_.available && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("No GPU renderer is usable: %s", gpu_.reason.empty() ? "unknown reason" : gpu_.reason.c_str());
+                }
+                ImGui::TextDisabled("|");
+            }
             if (cookingNotice_) ImGui::TextColored(kColWarning, "Cooking...");
             else if (!statusMsg_.empty()) {
                 if (statusError_) ImGui::TextColored(kColError, "%s", statusMsg_.c_str());
@@ -455,10 +566,7 @@ void App::handleShortcuts() {
             const int f0 = session_.graph().settings.frameStart, f1 = session_.graph().settings.frameEnd;
             // Space toggles playback on release, unless it was held to pan the node graph.
             if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) spacePanned_ = false;
-            if (ImGui::IsKeyReleased(ImGuiKey_Space) && !spacePanned_) {
-                playing_ = !playing_;
-                nextFrameTime_ = nowSeconds();
-            }
+            if (ImGui::IsKeyReleased(ImGuiKey_Space) && !spacePanned_) setPlaying(!playing_);
             if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) session_.setFrame(std::min<double>(f1, std::floor(session_.frame()) + 1));
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) session_.setFrame(std::max<double>(f0, std::ceil(session_.frame()) - 1));
             if (ImGui::IsKeyPressed(ImGuiKey_Home)) session_.setFrame(f0);

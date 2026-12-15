@@ -4,7 +4,7 @@
   "recipe": {
     "title": "Fire Flipbook",
     "category": "Flipbook",
-    "description": "Stylised looping campfire: a flickering fuel shape (fire_source) drives a 2D smoke/fire sim (fire_sim) whose temperature is colourised by fire_ramp and exported as an 8x8 SubUV atlas (T_Fire_SubUV8x8, 256 px cells) plus a motion-vector atlas (T_Fire_MV). Tweak fire_sim cooling/buoyancy for flame height, turbulence/vorticity for more tongues, $SEED for a new take, and the fire_ramp keys for other colours. In UE5 use a Niagara sprite emitter with SubImage Size 8x8 and Sub UV animation, and a translucent or additive material using the flipbook motion-vector blend (MV strength = the export's mv_max_displacement)."
+    "description": "Stylised looping campfire: a flickering fuel shape (fire_source) drives a 2D smoke/fire sim (fire_sim) whose temperature is colourised by fire_ramp and exported as an 8x8 SubUV atlas (T_Fire_SubUV8x8, 256 px cells) plus a motion-vector atlas (T_Fire_MV). Tweak fire_sim cooling/buoyancy for flame height, turbulence/vorticity for more tongues, $SEED for a new take, and the fire_ramp keys for other colours. In UE5 use a Niagara sprite emitter with SubImage Size 8x8 and Sub UV animation, and a translucent or additive material using the flipbook motion-vector blend (MV strength = the export's mv_max_displacement). Quality: MacCormack advection, radiative cooling and shredding in fire_sim; the temperature is normalised (fire_norm), softened (fire_soft) and coloured with an HDR ramp (fire_ramp: red translucent tips, orange body, white-yellow core), then bloomed and ACES tone-mapped (fire_bloom, fire_tonemap); the atlas is edge-padded (no dark fringes in mips) and uses high-quality motion vectors."
   },
   "settings": {
     "name": "Fire",
@@ -28,7 +28,7 @@
         220.0,
         0.0
       ],
-      "comment": "Flame height = buoyancy / cooling (raise cooling for shorter flames). turbulence + vorticity = more tongues. substeps 2 avoids horizontal banding. Starts 30 frames early so frame 0 is already burning. Change $SEED for a new take, $SPEED to slow down.",
+      "comment": "MacCormack advection keeps the tongues crisp (SOR pressure is enough in 2D and 2x faster than multigrid here), radiative cooling burns the tips off fast and shredding tears the flame surface.",
       "params": {
         "width": 256,
         "height": 256,
@@ -57,17 +57,24 @@
           0.0,
           0.0
         ],
-        "vorticity": 6.0,
+        "vorticity": 8.0,
         "turbulence": 3.0,
         "turbulence_scale": 12.0,
         "dissipation": 1.5,
-        "cooling": 4.0,
+        "cooling": 2.5,
         "velocity_damping": 1.5,
         "pressure_iterations": 40,
         "boundary": "open",
         "seed": {
           "expr": "$SEED"
-        }
+        },
+        "advection": "maccormack",
+        "pressure_solver": "sor",
+        "cooling_model": "radiative",
+        "shredding": 2.5,
+        "turbulence_octaves": 3,
+        "turbulence_roughness": 0.55,
+        "turbulence_mask": "density"
       },
       "inputs": {
         "source": [
@@ -86,7 +93,7 @@
         440.0,
         0.0
       ],
-      "comment": "Temperature -> colour + alpha. Shift the keys to restyle (blue gas flame, green magic fire); key alpha sets the soft smoky tips.",
+      "comment": "Temperature -> HDR flame colour: translucent deep-red tips, orange body, yellow-white core (values above 1 go to the bloom; alpha rises gradually so the edges stay soft).",
       "params": {
         "source": "luminance",
         "color_ramp": {
@@ -95,54 +102,63 @@
             {
               "pos": 0.0,
               "value": [
-                0.0,
-                0.0,
-                0.0,
-                0.0
+                0,
+                0,
+                0,
+                0
               ]
             },
             {
-              "pos": 0.08,
+              "pos": 0.05,
               "value": [
-                0.25,
+                0.3,
                 0.02,
                 0.0,
-                0.0
+                0.08
               ]
             },
             {
-              "pos": 0.2,
+              "pos": 0.15,
               "value": [
-                0.8,
+                1.0,
                 0.12,
-                0.01,
+                0.0,
                 0.6
               ]
             },
             {
-              "pos": 0.45,
+              "pos": 0.3,
               "value": [
-                1.0,
-                0.42,
-                0.05,
+                1.8,
+                0.4,
+                0.02,
                 1.0
               ]
             },
             {
-              "pos": 0.75,
+              "pos": 0.55,
               "value": [
+                3.0,
                 1.0,
-                0.78,
-                0.3,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.8,
+              "value": [
+                5.0,
+                2.6,
+                0.6,
                 1.0
               ]
             },
             {
               "pos": 1.0,
               "value": [
-                1.0,
-                0.97,
-                0.85,
+                8.0,
+                5.5,
+                2.5,
                 1.0
               ]
             }
@@ -153,8 +169,8 @@
       "inputs": {
         "image": [
           {
-            "node": "fire_sim",
-            "output": "temperature"
+            "node": "fire_soft",
+            "output": "image"
           }
         ]
       }
@@ -187,7 +203,9 @@
         "cell_width": 0,
         "cell_height": 0,
         "address": "clamp",
-        "mipmaps": true
+        "mipmaps": true,
+        "edge_padding": true,
+        "mv_quality": "high"
       },
       "inputs": {
         "image": [
@@ -323,11 +341,106 @@
       "inputs": {
         "image": [
           {
-            "node": "fire_ramp",
+            "node": "fire_tonemap",
             "output": "image"
           }
         ]
       }
+    },
+    {
+      "id": 6,
+      "name": "fire_norm",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "params": {
+        "in_black": 0.0,
+        "in_white": 1.9,
+        "gamma": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_sim",
+            "output": "temperature"
+          }
+        ]
+      },
+      "comment": "Temperature 0..1.9 -> 0..1 so the ramp spans the whole flame."
+    },
+    {
+      "id": 7,
+      "name": "fire_soft",
+      "type": "img.blur",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "params": {
+        "radius": 1.5,
+        "wrap": "black",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_norm",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Slight blur: soft, wispy edges instead of a hard cut-out."
+    },
+    {
+      "id": 8,
+      "name": "fire_bloom",
+      "type": "img.bloom",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "params": {
+        "threshold": 1.0,
+        "intensity": 0.3,
+        "radius": 12.0,
+        "wrap": "black",
+        "affect_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_ramp",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Glow around the hot core."
+    },
+    {
+      "id": 9,
+      "name": "fire_tonemap",
+      "type": "img.tonemap",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "params": {
+        "operator": "aces",
+        "exposure": 0.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_bloom",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "ACES: the core clips to near-white, the body stays orange."
     }
   ]
 }

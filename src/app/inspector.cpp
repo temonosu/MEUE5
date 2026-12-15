@@ -1,6 +1,9 @@
 // Inspector (REQ-GUI-006): Session::summarize of the display node's output and, for geometry, a
 // spreadsheet of point / vertex / primitive / detail attributes (ImGuiListClipper: every row scrolls).
+// Scenes (REQ-GUI-012) get a "Scene" tab: items with their materials, lights, environment and post.
 #include "app/app.h"
+
+#include "core/scene.h"
 
 #include <imgui.h>
 
@@ -72,6 +75,94 @@ std::string cellText(const Attribute& a, size_t row, int comp) {
     }
 }
 
+const char* sceneBlendName(SceneBlend b) {
+    switch (b) {
+        case SceneBlend::Opaque: return "opaque";
+        case SceneBlend::Alpha: return "alpha";
+        case SceneBlend::Additive: return "additive";
+        case SceneBlend::Premultiplied: return "premultiplied";
+    }
+    return "?";
+}
+
+void sceneTab(const Scene& sc) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "%zu item%s, %zu light%s", sc.items.size(), sc.items.size() == 1 ? "" : "s", sc.lights.size(), sc.lights.size() == 1 ? "" : "s");
+    ImGui::TextUnformatted(line);
+    testRecordText("insp:scene", line);
+    const ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX;
+    if (ImGui::BeginTable("##scene_items", 7, tf)) {
+        ImGui::TableSetupColumn("item");
+        ImGui::TableSetupColumn("kind");
+        ImGui::TableSetupColumn("blend");
+        ImGui::TableSetupColumn("lit");
+        ImGui::TableSetupColumn("points");
+        ImGui::TableSetupColumn("prims");
+        ImGui::TableSetupColumn("texture");
+        ImGui::TableHeadersRow();
+        for (const SceneItem& it : sc.items) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(it.name.empty() ? "(unnamed)" : it.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(it.kind == SceneItemKind::Sprites ? "sprites" : "mesh");
+            ImGui::TableNextColumn();
+            const SceneBlend b = it.material.blend;
+            const ImVec4 bc = b == SceneBlend::Additive ? ImVec4(1.0f, 0.75f, 0.35f, 1) : b == SceneBlend::Opaque ? kColMuted : ImVec4(0.6f, 0.8f, 1.0f, 1);
+            ImGui::TextColored(bc, "%s", sceneBlendName(b));
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(it.material.lit ? "lit" : "unlit");
+            ImGui::TableNextColumn();
+            ImGui::Text("%zu", it.geometry ? it.geometry->pointCount() : (size_t)0);
+            ImGui::TableNextColumn();
+            if (it.kind == SceneItemKind::Mesh && it.geometry) ImGui::Text("%zu", it.geometry->primCount());
+            else ImGui::TextDisabled("-");
+            ImGui::TableNextColumn();
+            const SceneMaterial& m = it.material;
+            if (m.texture) {
+                if (m.subUVColumns * m.subUVRows > 1) ImGui::Text("%dx%d  subUV %dx%d", m.texture->width, m.texture->height, m.subUVColumns, m.subUVRows);
+                else ImGui::Text("%dx%d", m.texture->width, m.texture->height);
+            } else ImGui::TextDisabled("none");
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::Text("tint %.2f %.2f %.2f %.2f  emissive %.2f", m.tint.x, m.tint.y, m.tint.z, m.tint.w, m.emissive);
+                if (m.erosionTexture) ImGui::Text("erosion %.2f (softness %.2f)", m.erosionThreshold, m.erosionSoftness);
+                if (m.distortionTexture) ImGui::Text("distortion %.3f", m.distortionStrength);
+                if (m.sixWayPositive && m.sixWayNegative) ImGui::TextUnformatted("six-way lighting");
+                if (m.depthFade > 0) ImGui::Text("depth fade %.2f m", m.depthFade);
+                ImGui::EndTooltip();
+            }
+        }
+        ImGui::EndTable();
+    }
+    testRecord("insp:scene_items");
+    if (!sc.lights.empty() && ImGui::TreeNodeEx("Lights", ImGuiTreeNodeFlags_DefaultOpen)) {
+        for (const SceneLight& l : sc.lights) {
+            if (l.type == SceneLight::Type::Directional)
+                ImGui::BulletText("directional  dir (%.2f, %.2f, %.2f)  colour (%.2f, %.2f, %.2f)  x%.2f", l.direction.x, l.direction.y, l.direction.z, l.color.x, l.color.y, l.color.z, l.intensity);
+            else
+                ImGui::BulletText("point  at (%.2f, %.2f, %.2f)  radius %.2f  colour (%.2f, %.2f, %.2f)  x%.2f", l.position.x, l.position.y, l.position.z, l.radius, l.color.x, l.color.y, l.color.z,
+                                  l.intensity);
+        }
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNodeEx("Environment", sc.hasEnvironment ? ImGuiTreeNodeFlags_DefaultOpen : 0, "Environment%s", sc.hasEnvironment ? "" : " (defaults)")) {
+        const SceneEnvironment& e = sc.environment;
+        ImGui::BulletText("background (%.3f, %.3f, %.3f, %.2f)", e.background.x, e.background.y, e.background.z, e.background.w);
+        ImGui::BulletText("ambient (%.2f, %.2f, %.2f)", e.ambient.x, e.ambient.y, e.ambient.z);
+        if (e.ground) ImGui::BulletText("ground at y = %.2f, %.0f m", e.groundHeight, e.groundSize);
+        ImGui::TreePop();
+    }
+    if (ImGui::TreeNodeEx("Post", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const ScenePost& p = sc.post;
+        static const char* const tonemaps[] = {"none", "aces", "reinhard"};
+        ImGui::BulletText("exposure %.2f  tonemap %s", p.exposure, tonemaps[(size_t)p.tonemap % 3]);
+        if (p.bloomIntensity > 0) ImGui::BulletText("bloom %.2f  threshold %.2f  radius %.3f", p.bloomIntensity, p.bloomThreshold, p.bloomRadius);
+        else ImGui::BulletText("bloom off");
+        ImGui::TreePop();
+    }
+}
+
 } // namespace
 
 void App::drawInspector() {
@@ -82,13 +173,14 @@ void App::drawInspector() {
     // The Viewport panel keeps the cooked output current; when it is hidden (closed, or behind another
     // tab) nothing did this frame, and the Inspector refreshes the data itself (without the picture).
     if (view_.updatedFrame != ImGui::GetFrameCount()) renderViewportIfNeeded(view_.panelPixels, false, true);
-    const Node* node = session_.graph().find(session_.graph().displayNode);
+    const Node* node = viewGraph().find(viewGraph().displayNode);
     if (!node) {
         ImGui::TextDisabled("No display node.");
         ImGui::End();
         return;
     }
-    ImGui::TextColored(dataTypeColorV(view_.type), "%s", node->name.c_str());
+    if (!iterations_.empty()) drawIterationSelector("insp:iter");
+    ImGui::TextColored(dataTypeColorV(view_.type), "%s", viewPath_.empty() ? node->name.c_str() : Session::nodePath(*node).c_str());
     ImGui::SameLine();
     ImGui::TextDisabled("%s  output %d", node->def->name.c_str(), view_.output);
     if (!view_.error.empty()) {
@@ -106,6 +198,15 @@ void App::drawInspector() {
             }
             ImGui::EndChild();
             ImGui::EndTabItem();
+        }
+        if (auto sc = std::dynamic_pointer_cast<const Scene>(view_.data)) {
+            const bool open = ImGui::BeginTabItem("Scene");
+            testRecord("insp:scene_tab");
+            if (open) {
+                if (ImGui::BeginChild("##scene")) sceneTab(*sc);
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
         }
         auto geo = std::dynamic_pointer_cast<const Geometry>(view_.data);
         if (geo && ImGui::BeginTabItem("Spreadsheet")) {

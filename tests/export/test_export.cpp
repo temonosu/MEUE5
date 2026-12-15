@@ -831,6 +831,186 @@ TEST_CASE("REQ-EXPORT-007: the import script writes import_result.json and makes
     CHECK(!r3["error"].get<std::string>().empty());
 }
 
+// Extra stub API for REQ-EXPORT-008: enums, ScalarParameter, and a dump of every material and material
+// expression (with the properties the script set) to $VFX_STUB_STATE when the script ends.
+static const char* const kFakeUnrealQuality = R"PY(
+import atexit, json as _json
+_exprs = []
+class BlendMode:
+    BLEND_TRANSLUCENT = "BLEND_TRANSLUCENT"
+    BLEND_ALPHA_COMPOSITE = "BLEND_ALPHA_COMPOSITE"
+    BLEND_ADDITIVE = "BLEND_ADDITIVE"
+    BLEND_MASKED = "BLEND_MASKED"
+class MaterialExpressionScalarParameter(_Obj): pass
+def _create(mat, cls, x, y):
+    e = cls(cls.__name__)
+    e.props["_material"] = mat.get_name()
+    _exprs.append(e)
+    return e
+MaterialEditingLibrary.create_material_expression = staticmethod(_create)
+def _dump():
+    mats = {p: a.props for p, a in _assets.items() if isinstance(a, Material)}
+    with open(os.environ["VFX_STUB_STATE"], "w") as f:
+        _json.dump({"materials": mats, "expressions": [dict(e.props, _class=e.get_name()) for e in _exprs]}, f, default=str)
+atexit.register(_dump)
+)PY";
+
+TEST_CASE("REQ-EXPORT-008: the import script records and applies the out.flipbook quality keys") {
+    if (!havePython()) {
+        MESSAGE("python3 not found: skipping the import script run");
+        return;
+    }
+    const std::string dir = freshDir("script_quality");
+    const std::string stub = freshDir("script_quality_stub");
+    {
+        std::ofstream f(at(stub, "unreal.py"));
+        f << kFakeUnreal << kFakeUnrealQuality;
+    }
+    ProjectSettings s;
+    s.name = "Quality";
+    s.ueContentPath = "/Game/VFX/Q";
+    auto flipbook = [&](const char* name, json subUv, json extra = json::object()) {
+        json meta{{"name", name}, {"node", std::string("out_") + name}, {"srgb", true}, {"compression", "default"}, {"role", "color"}, {"sub_uv", subUv}};
+        meta.update(extra);
+        return ExportedFile{at(dir, std::string(name) + ".png"), "flipbook", meta};
+    };
+    const json plainUv{{"columns", 8}, {"rows", 8}, {"frames", 64}, {"fps", 30.0}, {"loop", false}};
+    json premulUv = plainUv;
+    premulUv["premultiplied"] = true;
+    premulUv["supersample"] = 2;
+    json fitUv = plainUv;
+    fitUv["content_offset"] = json::array({0.1, 0.2});
+    fitUv["content_scale"] = json::array({0.6, 0.6});
+    fitUv["edge_padding"] = true;
+    fitUv["timing"] = "adaptive";
+    fitUv["frame_times"] = json::array({0, 1, 2, 4, 8, 16, 32, 63});
+    // An effect whose sprite layer samples the emissive-scaled flipbook.
+    const json effectMeta{{"name", "FX_Burst"}, {"effect", "Burst"}, {"node", "fx_out"},
+                          {"layers", json::array({json{{"name", "glow"}, {"type", "sprite"}, {"kind", "sprites"},
+                                                       {"material", {{"name", "M_FX_Burst_glow"}, {"blend", "alpha"}, {"emissive", 2.0}}},
+                                                       {"textures", {{"color", {{"asset", "T_Hot_SubUV8x8"}, {"out_node", "out_T_Hot_SubUV8x8"}, {"role", "color"}, {"exported", true}}}}}}})}};
+    std::vector<ExportedFile> files = {
+        flipbook("T_Plain_SubUV8x8", plainUv),
+        flipbook("T_Premul_SubUV8x8", premulUv),
+        flipbook("T_Hot_SubUV8x8", plainUv, json{{"emissive_scale", 4.0}}),
+        flipbook("T_Fit_SubUV8x8", fitUv),
+        {at(dir, "FX_Burst.json"), "effect", effectMeta},
+    };
+    for (const ExportedFile& f : files) std::ofstream(f.path) << "x";
+    writeExportPackage(dir, s, files);
+    const std::string state = at(dir, "stub_state.json");
+    const std::string run = "VFX_STUB_STATE=\"" + state + "\" PYTHONPATH=\"" + stub + "\" PYTHONDONTWRITEBYTECODE=1 python3 \"" + at(dir, "import_to_unreal.py") +
+                            "\" > \"" + at(dir, "out.txt") + "\" 2>&1";
+    std::system(run.c_str());
+    const std::string out = readText(at(dir, "out.txt"));
+    CAPTURE(out);
+    REQUIRE(fs::exists(at(dir, "import_result.json")));
+    REQUIRE(fs::exists(state));
+    const json r = json::parse(readText(at(dir, "import_result.json")));
+    const json st = json::parse(readText(state));
+    CHECK(r["ok"] == true);
+    std::map<std::string, json> byPath;
+    for (const json& f : r["files"]) byPath[f["path"].get<std::string>()] = f;
+    auto material = [&](const std::string& name) { return st["materials"].value("/Game/VFX/Q/" + name, json::object()); };
+    auto params = [&](const std::string& mat, const std::string& param) {
+        json found = json::array();
+        for (const json& e : st["expressions"])
+            if (e.value("_material", "") == mat && e.value("parameter_name", "") == param) found.push_back(e);
+        return found;
+    };
+
+    // No quality options: unchanged behaviour, no new keys.
+    const json plain = byPath["T_Plain_SubUV8x8.png"];
+    CHECK(!plain.contains("flipbook_quality"));
+    CHECK(!plain.contains("notes"));
+    CHECK(material("M_Plain_SubUV8x8")["blend_mode"] == "BLEND_TRANSLUCENT");
+    CHECK(params("M_Plain_SubUV8x8", "EmissiveScale").empty());
+
+    // Premultiplied: alpha-composite blending, recorded with the supersample value.
+    const json pre = byPath["T_Premul_SubUV8x8.png"];
+    CHECK(pre["flipbook_quality"]["premultiplied"] == true);
+    CHECK(pre["flipbook_quality"]["supersample"] == 2);
+    CHECK(pre["material_settings"]["blend_mode"] == "BLEND_ALPHA_COMPOSITE");
+    CHECK(material("M_Premul_SubUV8x8")["blend_mode"] == "BLEND_ALPHA_COMPOSITE");
+
+    // emissive_scale: an EmissiveScale parameter with that default.
+    const json hot = byPath["T_Hot_SubUV8x8.png"];
+    CHECK(hot["flipbook_quality"]["emissive_scale"] == 4.0);
+    CHECK(hot["material_settings"]["emissive_scale"] == 4.0);
+    const json es = params("M_Hot_SubUV8x8", "EmissiveScale");
+    REQUIRE(es.size() == 1);
+    CHECK(es[0]["default_value"] == 4.0);
+    CHECK(material("M_Hot_SubUV8x8")["blend_mode"] == "BLEND_TRANSLUCENT");
+
+    // Crop and adaptive timing cannot be applied by the import: recorded and explained.
+    const json fit = byPath["T_Fit_SubUV8x8.png"];
+    CHECK(fit["flipbook_quality"]["content_scale"] == fitUv["content_scale"]);
+    CHECK(fit["flipbook_quality"]["content_offset"] == fitUv["content_offset"]);
+    CHECK(fit["flipbook_quality"]["frame_times"] == fitUv["frame_times"]);
+    CHECK(fit["flipbook_quality"]["timing"] == "adaptive");
+    CHECK(fit["flipbook_quality"]["edge_padding"] == true);
+    std::string notes;
+    for (const json& n : fit["notes"]) notes += n.get<std::string>() + "\n";
+    CHECK(notes.find("content_scale") != std::string::npos);
+    CHECK(notes.find("frame_times") != std::string::npos);
+    CHECK(notes.find("edge padded") != std::string::npos);
+    CHECK(out.find("T_Fit_SubUV8x8.png: adaptive timing") != std::string::npos);
+
+    // The effect layer material samples the emissive-scaled flipbook: its Emissive default (1: the layer's
+    // emissive 2 travels in the Niagara particle colour) is scaled by the flipbook's emissive_scale.
+    const json emissive = params("M_FX_Burst_glow", "Emissive");
+    REQUIRE(emissive.size() == 1);
+    CHECK(emissive[0]["default_value"].get<double>() == doctest::Approx(4.0));
+    const json fx = byPath["FX_Burst.json"];
+    REQUIRE(fx["materials"].size() == 1);
+    std::string fxNotes;
+    for (const json& n : fx["materials"][0]["notes"]) fxNotes += n.get<std::string>() + "\n";
+    CHECK(fxNotes.find("emissive_scale 4") != std::string::npos);
+}
+
+TEST_CASE("REQ-EXPORT-007: effect MotionVectorStrength defaults to the strength the MV atlas was encoded with") {
+    const std::string dir = freshDir("effect_mv_strength");
+    ProjectSettings s;
+    // out.flipbook with mv_auto_strength wrote T_Boom_MV with 0.099; the sprite layer kept mv_strength 0.05.
+    const json subUv{{"columns", 4}, {"rows", 4}, {"frames", 16}, {"fps", 30.0}, {"loop", false}};
+    const json atlasMeta{{"name", "T_Boom_SubUV4x4"}, {"node", "boom_out"}, {"role", "color"}, {"sub_uv", subUv},
+                         {"motion_vector_texture", "T_Boom_MV.png"}, {"motion_vector_strength", 0.099}};
+    const json mvMeta{{"name", "T_Boom_MV"}, {"node", "boom_out"}, {"role", "motion_vector"}, {"sub_uv", subUv}, {"motion_vector_strength", 0.099}};
+    auto layer = [&](const char* name, const char* mvAsset) {
+        return json{{"name", name}, {"type", "sprite"}, {"kind", "sprites"},
+                    {"material", {{"name", std::string("M_FX_Boom_") + name}, {"blend", "additive"}, {"motion_vectors", true}, {"mv_strength", 0.05},
+                                  {"subuv", {{"columns", 4}, {"rows", 4}, {"frame_blend", true}}}}},
+                    {"textures", {{"color", {{"asset", "T_Boom_SubUV4x4"}, {"out_node", "boom_out"}, {"role", "color"}, {"exported", true}}},
+                                  {"motion_vectors", {{"asset", mvAsset}, {"out_node", "boom_out"}, {"role", "motion_vector"}, {"exported", true}}}}}};
+    };
+    const json effectMeta{{"name", "FX_Boom"}, {"effect", "Boom"}, {"node", "fx_out"},
+                          {"layers", json::array({layer("fireball", "T_Boom_MV"), layer("other", "T_Elsewhere_MV")})}};
+    const std::vector<ExportedFile> files = {
+        {at(dir, "T_Boom_SubUV4x4.png"), "flipbook", atlasMeta},
+        {at(dir, "T_Boom_MV.png"), "texture", mvMeta},
+        {at(dir, "FX_Boom.json"), "effect", effectMeta},
+    };
+    const json m = buildExportManifest(dir, s, files);
+    const json* fx = nullptr;
+    for (const json& e : m["files"])
+        if (e["kind"] == "effect") fx = &e;
+    REQUIRE(fx != nullptr);
+    auto strength = [&](const json& plan) {
+        for (const json& n : plan["nodes"])
+            if (n["props"].value("parameter_name", std::string()) == "MotionVectorStrength") return n["props"]["default_value"].get<double>();
+        return -1.0;
+    };
+    const json& plans = (*fx)["meta"]["materials"];
+    REQUIRE(plans.size() == 2);
+    CHECK(strength(plans[0]) == doctest::Approx(0.099));
+    std::string notes;
+    for (const json& n : plans[0]["notes"]) notes += n.get<std::string>() + "\n";
+    CHECK(notes.find("motion_vector_strength 0.099") != std::string::npos);
+    // An MV texture the manifest does not hold: the layer's own mv_strength stays, no note.
+    CHECK(strength(plans[1]) == doctest::Approx(0.05));
+    for (const json& n : plans[1]["notes"]) CHECK(n.get<std::string>().find("motion_vector_strength") == std::string::npos);
+}
+
 // ================================================================= nodes
 
 TEST_CASE("REQ-EXPORT-010: out.texture writes textures with importer metadata") {

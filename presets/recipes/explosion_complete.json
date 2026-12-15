@@ -1,0 +1,1198 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Explosion (complete effect)",
+    "category": "Effect",
+    "description": "The whole explosion as it will look in the game, previewed in the tool: the baked smoke-sim fireball flipbook (blast_* nodes, 8x8 + motion vectors) on a sprite, an additive flash, a ground shock ring that expands and burns away with a glowing erosion edge, a fresnel / heat-haze shock dome, velocity-stretched sparks from a particle burst and a point-light flash lighting the ground, combined by explosion_fx with bloom and ACES (fx.scene env). Change timing with each layer's start_frame / duration, looks with tint / emissive / *_over_life ramps. Exports the flipbook, meshes, noise, spark point cache and FX_Explosion.json; the UE import script builds one material per layer and prints how to assemble the Niagara system. The fireball uses the same combustion simulation and heat-based fire rendering as the Explosion Flipbook recipe (blast_fuel multi-lobed fuel, blast_heat* heat field): white-yellow core, orange body, glowing cracks in dark smoke, fading out to an empty last cell."
+  },
+  "settings": {
+    "name": "ExplosionComplete",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "explosion_fx",
+  "nodes": [
+    {
+      "id": 25,
+      "name": "blast_fuel",
+      "type": "vol.wrangle",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "params": {
+        "resolution": 64,
+        "size": [
+          3.0,
+          3.4,
+          3.0
+        ],
+        "center": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "type": "scalar",
+        "code": "vector c0 = {0, 1.0, 0};\nfloat t = fit($F, $FSTART, $FSTART + 4, 0.8, 1.0);\nvector q = @P + 0.25 * vnoise(@P * 1.8 + ch(\"a\") * 3.1);\nfloat d = 0;\nfor (int i = 0; i < 24; i++) {\n    vector o = normalize(rand3(i * 1.37 + ch(\"a\") * 13.1) - 0.5) * (0.2 + 0.45 * rand(i * 5.1 + ch(\"a\"))) * {1.0, 0.85, 1.0};\n    float r = (0.16 + 0.2 * rand(i * 3.7 + ch(\"a\") * 5.3)) * t;\n    d = max(d, 1 - smoothstep(r * 0.25, r, length(q - c0 - o * t)));\n}\nfloat n = fbm(q * 4.0 + ch(\"a\") * 7.1, 4) + 0.5 * fbm(q * 9.0 + 3.3, 3) - 0.25;\n@density = d * smoothstep(0.28, 0.6, n) * ch(\"b\") * fit($F, $FSTART + 3, $FSTART + 7, 1, 0);\n",
+        "a": {
+          "expr": "$SEED"
+        },
+        "b": 2.0
+      },
+      "inputs": {},
+      "comment": "Fuel: 24 random lobes (warped by vector noise, eroded by two fbm octaves) that grow over 4 frames and stop after frame 7. a = seed, b = fuel amount. An irregular, multi-lobed source gives a torn silhouette from frame 0."
+    },
+    {
+      "id": 26,
+      "name": "blast_dens_b",
+      "type": "vol.math",
+      "pos": [
+        220.0,
+        260.0
+      ],
+      "params": {
+        "operation": "add",
+        "value": 0.35
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ]
+      },
+      "comment": "Density + 0.35: hot gas glows a little even before soot forms."
+    },
+    {
+      "id": 27,
+      "name": "blast_heat",
+      "type": "vol.combine",
+      "pos": [
+        440.0,
+        260.0
+      ],
+      "params": {
+        "operation": "multiply",
+        "weight": 1.0
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "blast_sim",
+            "output": "temperature"
+          }
+        ],
+        "b": [
+          {
+            "node": "blast_dens_b",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Heat for rendering = temperature x density: the glow follows the smoke structure (veins, cracks) instead of filling a smooth ball."
+    },
+    {
+      "id": 28,
+      "name": "blast_heat_s",
+      "type": "vol.math",
+      "pos": [
+        660.0,
+        260.0
+      ],
+      "params": {
+        "operation": "multiply",
+        "value": 0.8
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_heat",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Scales the heat into the ramp's range: only the burning core reaches white, the body stays orange."
+    },
+    {
+      "id": 29,
+      "name": "blast_heat_n",
+      "type": "vol.math",
+      "pos": [
+        880.0,
+        260.0
+      ],
+      "params": {
+        "operation": "power",
+        "value": 1.6
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_heat_s",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Power 1.6 sharpens the core-to-edge gradient (white core, orange body, red edges)."
+    },
+    {
+      "id": 3,
+      "name": "blast_sim",
+      "type": "sim.smoke3d",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Combustion: fuel burns where hot (burn_rate), giving heat (hot core), soot (dark smoke) and expansion (burn_expansion). source_expansion pushes the blast out in the first frames. Radiative cooling makes the hottest gas cool first so the fire tears into tongues; disturbance / shredding break up the smooth ball.",
+      "params": {
+        "resolution": 64,
+        "size": [
+          4.0,
+          4.5,
+          4.0
+        ],
+        "center": [
+          0.0,
+          2.1,
+          0.0
+        ],
+        "start_frame": {
+          "expr": "$FSTART - 1"
+        },
+        "source_center": [
+          0.0,
+          0.3,
+          0.0
+        ],
+        "source_density": 0.4,
+        "source_temperature": {
+          "expr": "fit($F, $FSTART, $FSTART + 6, 1.0, 0)"
+        },
+        "source_noise": 0.2,
+        "buoyancy": 0.3,
+        "vorticity": 3.0,
+        "turbulence": 3.0,
+        "turbulence_scale": 10.0,
+        "turbulence_mask": "density",
+        "turbulence_octaves": 3,
+        "dissipation": {
+          "expr": "fit($TN, 0.55, 1, 0.05, 7)"
+        },
+        "cooling": 2.5,
+        "velocity_damping": 0.6,
+        "pressure_iterations": 60,
+        "pressure_solver": "mgpcg",
+        "advection": "maccormack",
+        "seed": {
+          "expr": "$SEED"
+        },
+        "source_expansion": {
+          "expr": "fit($F, $FSTART, $FSTART + 4, 8, 0)"
+        },
+        "combustion": true,
+        "source_fuel": 1.0,
+        "ignition_temperature": 0.25,
+        "burn_rate": 4.0,
+        "heat_output": 0.8,
+        "soot_output": 0.8,
+        "burn_expansion": 3.0,
+        "flame_lifetime": 0.15,
+        "cooling_model": "radiative",
+        "disturbance": 1.2,
+        "disturbance_block": 3,
+        "shredding": 3.0
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "blast_fuel",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "blast_render",
+      "type": "img.rendervolume",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Heat -> emission ramp (keys below 0.25 black so cooled gas reads as soot); no fire_light (it flattened the core-to-edge contrast); sky/ground ambient, a cool rim light (light2), forward scattering, warm shadow tint, render-time detail erosion, jittered adaptive ray march.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 7.0,
+        "target": [
+          0.0,
+          2.0,
+          0.0
+        ],
+        "projection": "orthographic",
+        "ortho_height": 4.6,
+        "density_scale": 30.0,
+        "shadow_density": 2.0,
+        "steps": 128,
+        "shadow_steps": 32,
+        "light_dir": [
+          -0.5,
+          -0.7,
+          -0.5
+        ],
+        "ambient": [
+          0.07,
+          0.07,
+          0.09,
+          1.0
+        ],
+        "albedo": [
+          0.3,
+          0.27,
+          0.25,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.2,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.32,
+              "value": [
+                0.4,
+                0.02,
+                0.0,
+                1
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                1.3,
+                0.15,
+                0.0,
+                1
+              ]
+            },
+            {
+              "pos": 0.7,
+              "value": [
+                2.8,
+                0.6,
+                0.04,
+                1
+              ]
+            },
+            {
+              "pos": 0.85,
+              "value": [
+                5.0,
+                1.6,
+                0.2,
+                1
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                9.0,
+                4.5,
+                1.2,
+                1
+              ]
+            }
+          ]
+        },
+        "emission_scale": 1.0,
+        "multi_scatter": 0.3,
+        "fire_light": 0.0,
+        "jitter": true,
+        "detail_amount": 0.15,
+        "detail_scale": 0.15,
+        "ambient_mode": "sky_ground",
+        "ground_color": [
+          0.05,
+          0.04,
+          0.035,
+          1.0
+        ],
+        "anisotropy": 0.3,
+        "light2_dir": [
+          0.7,
+          0.1,
+          0.7
+        ],
+        "light2_color": [
+          0.15,
+          0.17,
+          0.22,
+          1.0
+        ],
+        "adaptive": true,
+        "shadow_tint": [
+          1.25,
+          1.0,
+          0.85,
+          1.0
+        ]
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "blast_heat_n",
+            "output": "volume"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "explosion_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Fireball + smoke flipbook T_Explosion_SubUV8x8 and its motion vectors T_Explosion_MV.",
+      "params": {
+        "name": "Explosion",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": true,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true,
+        "edge_padding": true,
+        "mv_quality": "high"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "blast_render",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "blast_atlas",
+      "type": "img.flipbook",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "The same 8x8 atlas for the in-tool preview (fireball layer).",
+      "params": {
+        "columns": 8,
+        "rows": 8
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "blast_render",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "blast_mv",
+      "type": "img.motionvectors",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Motion vectors of the atlas for frame blending in the preview.",
+      "params": {
+        "columns": 8,
+        "rows": 8,
+        "loop": false,
+        "max_displacement": 0.05
+      },
+      "inputs": {
+        "atlas": [
+          {
+            "node": "blast_atlas",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "fireball",
+      "type": "fx.sprite",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Fireball and smoke: the baked flipbook on one camera-facing sprite (UE: one sprite, SubUV 8x8 over its life).",
+      "params": {
+        "start_frame": 0,
+        "duration": 63,
+        "position": [
+          0,
+          3.0,
+          0
+        ],
+        "size": 6.9,
+        "blend": "alpha",
+        "emissive": 1.6,
+        "columns": 8,
+        "rows": 8,
+        "frame_mode": "over_life",
+        "frame_blend": true,
+        "mv_strength": 0.05,
+        "depth_fade": 0.4,
+        "sort_priority": 1
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "blast_atlas",
+            "output": 0
+          }
+        ],
+        "motion_vectors": [
+          {
+            "node": "blast_mv",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "flash",
+      "type": "fx.sprite",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "Initial flash (soft disc, additive, blooms).",
+      "params": {
+        "start_frame": 0,
+        "duration": 7,
+        "position": [
+          0,
+          0.8,
+          0
+        ],
+        "size": 3.2,
+        "blend": "additive",
+        "emissive": 2.5,
+        "tint": [
+          1.0,
+          0.75,
+          0.45,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 3
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "ring_disk",
+      "type": "geo.disk",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "",
+      "params": {
+        "inner_radius": 0.82,
+        "outer_radius": 1.0,
+        "segments": 96,
+        "rings": 2,
+        "uv_mode": "radial",
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "ring_noise",
+      "type": "img.noise",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "Erosion / distortion noise for the shock ring and dome.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "scale": 6,
+        "stretch": [
+          4,
+          1
+        ],
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "shock_ring",
+      "type": "fx.mesh",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Ground shock ring: expands and burns away with a glowing edge (erosion over life).",
+      "params": {
+        "start_frame": 1,
+        "duration": 22,
+        "translate": [
+          0,
+          0.04,
+          0
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 0.4,
+              "value": 3.2
+            },
+            {
+              "pos": 1,
+              "value": 4.2
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          1.0,
+          0.45,
+          0.15,
+          1.0
+        ],
+        "emissive": 1.4,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0.3
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.05
+            },
+            {
+              "pos": 0.5,
+              "value": 0.35
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.12,
+        "edge_color": [
+          6.0,
+          2.2,
+          0.6,
+          1.0
+        ],
+        "edge_width": 0.15,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.1,
+          0.0
+        ],
+        "depth_fade": 0.1,
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_disk",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "dome_sphere",
+      "type": "geo.sphere",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "",
+      "params": {
+        "radius": 1.0,
+        "rows": 24,
+        "columns": 48,
+        "v_range": [
+          0.0,
+          0.5
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 14,
+      "name": "shock_dome",
+      "type": "fx.mesh",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Shock dome: fresnel rim and heat-haze refraction of the ground.",
+      "params": {
+        "start_frame": 0,
+        "duration": 10,
+        "translate": [
+          0,
+          0.0,
+          0
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 3.6
+            }
+          ]
+        },
+        "blend": "alpha",
+        "tint": [
+          1.0,
+          0.8,
+          0.6,
+          0.18
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.6,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "fresnel_power": 2.0,
+        "fresnel_strength": 1.0,
+        "refraction": 0.12,
+        "distortion_strength": 0.03,
+        "distortion_uv_scroll": [
+          0,
+          0.6
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "dome_sphere",
+            "output": 0
+          }
+        ],
+        "distortion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "spark_sim",
+      "type": "sim.particles",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Spark burst.",
+      "params": {
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "rate": 0,
+        "burst_count": 350,
+        "burst_frame": {
+          "expr": "$FSTART + 1"
+        },
+        "seed": {
+          "expr": "$SEED"
+        },
+        "emitter_shape": "sphere",
+        "emitter_size": [
+          0.3,
+          0.3,
+          0.3
+        ],
+        "emitter_center": [
+          0,
+          0.6,
+          0
+        ],
+        "life": [
+          0.6,
+          1.4
+        ],
+        "speed": [
+          5,
+          12
+        ],
+        "direction": [
+          0,
+          1,
+          0
+        ],
+        "spread": 85,
+        "size": [
+          0.015,
+          0.035
+        ],
+        "gravity": [
+          0,
+          -9.8,
+          0
+        ],
+        "drag": 1.2,
+        "ground": true,
+        "bounce": 0.3,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.8,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "sparks",
+      "type": "fx.particles",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "Sparks drawn as velocity-stretched additive streaks.",
+      "params": {
+        "facing": "velocity",
+        "stretch": 0.035,
+        "size_scale": 1.0,
+        "blend": "additive",
+        "emissive": 4.0,
+        "particle_color": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                1.0,
+                0.9,
+                0.6,
+                1
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                1.0,
+                0.5,
+                0.15,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                0.8,
+                0.15,
+                0.05,
+                1
+              ]
+            }
+          ]
+        },
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0.5
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "points": [
+          {
+            "node": "spark_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "name": "flash_light",
+      "type": "fx.light",
+      "pos": [
+        880.0,
+        320.0
+      ],
+      "comment": "Flash light on the ground.",
+      "params": {
+        "start_frame": 0,
+        "duration": 16,
+        "type": "point",
+        "position": [
+          0,
+          1.0,
+          0
+        ],
+        "color": [
+          1.0,
+          0.6,
+          0.3,
+          1.0
+        ],
+        "intensity": 10,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.25,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 9
+      },
+      "inputs": {}
+    },
+    {
+      "id": 18,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "Environment: ground, gradient sky, bloom + ACES and the preview camera.",
+      "params": {
+        "camera_yaw": 20,
+        "camera_pitch": 8,
+        "camera_fov": 40,
+        "bloom_intensity": 0.6,
+        "bloom_threshold": 1.0,
+        "bloom_radius": 0.03,
+        "sun_intensity": 0.35,
+        "ground_size": 80,
+        "camera_target": [
+          0,
+          1.8,
+          0
+        ],
+        "camera_distance": 11,
+        "ambient": [
+          0.16,
+          0.17,
+          0.2,
+          1
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 19,
+      "name": "explosion_fx",
+      "type": "fx.merge",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "The complete effect: view this node (viewport / render_preview).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "fireball",
+            "output": 0
+          },
+          {
+            "node": "shock_dome",
+            "output": 0
+          },
+          {
+            "node": "shock_ring",
+            "output": 0
+          },
+          {
+            "node": "flash",
+            "output": 0
+          },
+          {
+            "node": "sparks",
+            "output": 0
+          },
+          {
+            "node": "flash_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "ring_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionRing"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_disk",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "name": "dome_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        440.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionDome"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "dome_sphere",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "noise_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionNoise",
+        "role": "mask",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "name": "sparks_out",
+      "type": "out.pointcache",
+      "pos": [
+        880.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionSparks"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spark_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "name": "explosion_effect",
+      "type": "out.effect",
+      "pos": [
+        1100.0,
+        480.0
+      ],
+      "comment": "FX_Explosion.json + one material per layer in the UE import script.",
+      "params": {
+        "name": "Explosion"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "explosion_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

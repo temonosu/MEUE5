@@ -1,15 +1,25 @@
 // Viewport panel (REQ-GUI-004). Shows Session::renderPreview of the display node (the same picture as
 // the MCP render_preview tool) as a texture. Image: pixel zoom / pan / channels / tiling / exposure and
 // a pixel readout. Geometry / volume: orbit camera, shading, blend, wireframe, grid, texture node.
+// Scene (REQ-GUI-012): orbit camera, grid, environment background or an override. Every type: exposure,
+// render time and renderer, playblast (REQ-GUI-014).
 #include "app/app.h"
 
+#include "core/scene.h"
+#include "core/image_io.h"
 #include "render/render.h"
+
+#include <GLFW/glfw3.h>
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <vector>
 
 namespace vfx::app {
 
@@ -21,6 +31,7 @@ BBox dataBounds(const DataPtr& d) {
     BBox b;
     if (!d) return b;
     if (d->type() == DataType::Geometry) return geometryRenderBounds(static_cast<const Geometry&>(*d), true);
+    if (d->type() == DataType::Scene) return sceneRenderBounds(static_cast<const Scene&>(*d));
     if (d->type() == DataType::Volume) {
         const Volume& v = static_cast<const Volume&>(*d);
         b.expand(v.bmin);
@@ -41,12 +52,42 @@ std::string summaryLine(const json& s) {
         std::snprintf(buf, sizeof(buf), "%d x %d", s.value("width", 0), s.value("height", 0));
         return buf;
     }
+    if (type == "scene") {
+        const size_t items = s.contains("items") ? s["items"].size() : 0;
+        std::snprintf(buf, sizeof(buf), "%zu item%s  %d light%s", items, items == 1 ? "" : "s", s.value("lights", 0), s.value("lights", 0) == 1 ? "" : "s");
+        return buf;
+    }
     if (type == "volume" && s.contains("resolution")) {
         const json& r = s["resolution"];
         std::snprintf(buf, sizeof(buf), "%d x %d x %d %s", r[0].get<int>(), r[1].get<int>(), r[2].get<int>(), s.value("kind", "").c_str());
         return buf;
     }
     return type;
+}
+
+// Display gain of the viewport for 3D previews (images use renderImagePreview's exposure).
+void applyViewExposure(Image& img, float stops) {
+    if (stops == 0.0f || !std::isfinite(stops)) return;
+    const float gain = std::exp2(stops);
+    const size_t n = img.pixelCount();
+    for (size_t k = 0; k < n; ++k)
+        for (size_t c = 0; c < 3; ++c) img.data[k * 4 + c] *= gain;
+}
+
+// Self-test: the texture read back from the GPU holds the preview (sRGB-encoded, 1 step tolerance).
+bool textureMatches(const Texture& tex, const Image& img) {
+    std::vector<uint8_t> px;
+    if (!tex.readBack(px) || tex.width() != img.width || tex.height() != img.height) return false;
+    const int xs[3] = {0, img.width / 2, img.width - 1}, ys[3] = {0, img.height / 2, img.height - 1};
+    for (int y : ys)
+        for (int x : xs) {
+            const Vec4 c = img.at(x, y);
+            const uint8_t* p = &px[((size_t)y * (size_t)img.width + (size_t)x) * 4];
+            const float want[3] = {c.x, c.y, c.z};
+            for (int k = 0; k < 3; ++k)
+                if (std::abs((int)p[k] - (int)linearToSrgb8(want[k])) > 1) return false;
+        }
+    return true;
 }
 
 // True when every pixel has the same colour.
@@ -69,6 +110,11 @@ App::ViewportInfo App::viewportInfo() const {
     v.error = view_.error;
     v.type = view_.type;
     v.renders = view_.renders;
+    v.corner = view_.corner;
+    v.texVerified = view_.texVerified;
+    v.renderMs = view_.renderMs;
+    v.backend = view_.backend;
+    v.fallback = view_.fallback;
     return v;
 }
 
@@ -88,7 +134,7 @@ void App::frameViewportCamera() {
 }
 
 void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
-    Graph& g = session_.graph();
+    Graph& g = viewGraph();
     const Node* node = g.find(g.displayNode);
     view_.updatedFrame = ImGui::GetFrameCount();
     if (!node) {
@@ -111,6 +157,7 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
     PreviewOptions& po = view_.po;
     po.output = view_.output;
     po.frame = session_.frame();
+    po.iterations = iterations_; // which pass of the loops around the viewed graph (empty at the top level)
     if (!view_.manualCamera) {
         po.distance = -1;
         po.hasTarget = false;
@@ -134,9 +181,12 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
     bool timeDep = false;
     uint64_t sig = 0;
     try {
-        Evaluator& ev = session_.evaluator();
+        Evaluator* evp = viewEvaluator();
+        if (!evp) throw std::runtime_error("no evaluator");
+        Evaluator& ev = *evp;
         timeDep = ev.isTimeDependent(node->id);
         sig = ev.signature(node->id);
+        for (int it : iterations_) sig = (sig ^ (uint64_t)(it + 1)) * 0x100000001b3ull;
         if (!po.textureNode.empty())
             if (const Node* t = g.findByName(po.textureNode)) {
                 timeDep = timeDep || ev.isTimeDependent(t->id);
@@ -149,6 +199,10 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
     std::snprintf(key, sizeof(key), "%.3f|%s|%.3f|%.3f|%.4f|%.3f,%.3f,%.3f|%d|%s|%s|%d|%d|%s|%.3f|%s|%d|%.3f", type == DataType::Image ? 1.0 : (double)view_.aspect, type == DataType::Image ? "img" : "3d",
                   po.yaw, po.pitch, po.distance, po.target.x, po.target.y, po.target.z, (int)po.ortho, po.shading.c_str(), po.blend.c_str(),
                   (int)po.wireframe, (int)po.grid, po.textureNode.c_str(), po.densityScale, po.channels.c_str(), po.tile, po.exposure);
+    if (type == DataType::Scene) {
+        const size_t n = std::strlen(key);
+        std::snprintf(key + n, sizeof(key) - n, "|scene %d %d %.3f %.3f %.3f", (int)view_.sceneGrid, (int)view_.sceneBgOverride, view_.sceneBg.x, view_.sceneBg.y, view_.sceneBg.z);
+    }
     const double frame = timeDep ? session_.frame() : 0.0;
     // The data (cook + summary) depends on less than the picture: not on the camera or the display options.
     const bool sameData = !view_.dirty && view_.node == node->id && view_.output == po.output && view_.frame == frame && view_.signature == sig;
@@ -176,7 +230,7 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
         view_.error.clear();
         const double t0 = nowSeconds();
         try {
-            view_.data = session_.evaluator().cook(node->id, view_.output, session_.frame());
+            view_.data = session_.cook(*node, view_.output, session_.frame(), iterations_);
         } catch (const CookError& e) {
             view_.data.reset();
             view_.error = "Cook failed at node '" + e.nodeName + "': " + e.what();
@@ -222,9 +276,21 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
             }
             if (aspect > 1.0f) ro.fov = 2.0f * std::atan(std::tan(po.fov * 0.5f * kPi / 180.0f) * aspect) * 180.0f / kPi;
         }
+        if (type == DataType::Scene) {
+            ro.grid = view_.sceneGrid;
+            ro.hasBackground = view_.sceneBgOverride; // otherwise the scene's environment background
+            ro.background = view_.sceneBg;
+        }
         std::shared_ptr<Image> img = session_.renderPreview(*node, ro, &info);
+        if (type != DataType::Image) applyViewExposure(*img, po.exposure);
+        view_.renderMs = (nowSeconds() - t1) * 1000.0;
+        noteRenderBackend(type);
+        // A GPU renderer draws in its own off-screen context and must hand the GUI's context back; make
+        // sure the texture below goes to the window's context whatever happened.
+        if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
         view_.info = info;
         view_.tex.upload(*img, type == DataType::Image);
+        view_.corner = img->empty() ? Vec4(0, 0, 0, 0) : img->at(0, 0);
         // Self-test: a preview must show the node's output, not just the viewport's own helpers. The
         // ground grid and the transparency checkerboard alone would pass a "not one flat colour" test, so
         // the check renders once more without them, over a plain background.
@@ -236,13 +302,25 @@ void App::renderViewportIfNeeded(int pixelSize, bool halfRes, bool dataOnly) {
             bare.hasBackground = true;
             bare.background = Vec4(0.10f, 0.10f, 0.12f, 1.0f);
             view_.uniform = isFlat(*session_.renderPreview(*node, bare));
+            if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
         }
+        if (testEnabled()) view_.texVerified = textureMatches(view_.tex, *img);
         ++view_.renders;
     } catch (const std::exception& e) {
         view_.error = e.what();
         view_.tex.release();
+        view_.renderMs = (nowSeconds() - t1) * 1000.0;
     }
-    view_.renderMs = (nowSeconds() - t1) * 1000.0;
+}
+
+void App::noteRenderBackend(DataType type) {
+    if (type == DataType::Image) {
+        view_.backend = "CPU"; // image previews are always drawn on the CPU
+        view_.fallback.clear();
+        return;
+    }
+    view_.fallback = renderBackend() != RenderBackend::Cpu ? renderFallbackReason() : std::string();
+    view_.backend = renderBackend() != RenderBackend::Cpu && gpu_.available && view_.fallback.empty() ? "GPU" : "CPU";
 }
 
 void App::drawViewport() {
@@ -253,7 +331,7 @@ void App::drawViewport() {
         ImGui::End();
         return;
     }
-    Graph& g = session_.graph();
+    Graph& g = viewGraph();
     Node* node = g.find(g.displayNode);
     PreviewOptions& po = view_.po;
 
@@ -264,7 +342,8 @@ void App::drawViewport() {
         // (the shown node may have changed since the last render: its output index is validated there)
         if (view_.output < 0 || view_.output >= (int)node->def->outputs.size()) view_.output = 0;
         const DataType type = node->def->outputs.empty() ? DataType::None : node->def->outputs[(size_t)view_.output].type;
-        ImGui::TextColored(dataTypeColorV(type), "%s", node->name.c_str());
+        if (!iterations_.empty()) drawIterationSelector("vp:iter");
+        ImGui::TextColored(dataTypeColorV(type), "%s", viewPath_.empty() ? node->name.c_str() : Session::nodePath(*node).c_str());
         if (node->def->outputs.size() > 1) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth(110);
@@ -310,6 +389,29 @@ void App::drawViewport() {
                 view_.imgZoom = 1.0f / ImGui::GetIO().DisplayFramebufferScale.x;
                 view_.imgPan = ImVec2(0, 0);
             }
+        } else if (type == DataType::Scene) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Grid", &view_.sceneGrid);
+            testRecord("vp:scene_grid");
+            ImGui::SameLine();
+            ImGui::Checkbox("BG", &view_.sceneBgOverride);
+            testRecord("vp:scene_bg");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Override the scene's environment background");
+            if (view_.sceneBgOverride) {
+                ImGui::SameLine(0, 4);
+                ImGui::ColorEdit3("##scene_bg", &view_.sceneBg.x, ImGuiColorEditFlags_NoInputs);
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(110);
+            ImGui::SliderFloat("##exposure3d", &po.exposure, -6, 6, "exposure %.1f");
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) po.exposure = 0;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Viewport exposure in stops (right-click: 0)");
+            ImGui::SameLine();
+            if (ImGui::Button("Frame")) {
+                view_.manualCamera = false;
+                view_.dirty = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame the scene (F)");
         } else if (type == DataType::Geometry || type == DataType::Volume) {
             if (type == DataType::Geometry) {
                 combo("##shading", po.shading, {"lit", "unlit", "uv", "normals"}, 74);
@@ -336,17 +438,28 @@ void App::drawViewport() {
                 ImGui::SliderFloat("##density", &po.densityScale, 0.1f, 64.0f, "density %.1f", ImGuiSliderFlags_Logarithmic);
             }
             ImGui::SameLine();
+            ImGui::SetNextItemWidth(110);
+            ImGui::SliderFloat("##exposure3d", &po.exposure, -6, 6, "exposure %.1f");
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) po.exposure = 0;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Viewport exposure in stops (right-click: 0)");
+            ImGui::SameLine();
             if (ImGui::Button("Frame")) {
                 view_.manualCamera = false;
                 view_.dirty = true;
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame the geometry (F)");
         }
+        ImGui::SameLine();
+        if (recButton("vp:playblast", "Playblast...")) openPlayblast();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render the frame range of this node to a PNG sequence or a contact sheet");
         // summary + timing, right aligned
         std::string info = view_.summary.is_object() ? summaryLine(view_.summary) : std::string();
         if (!info.empty()) info += "  ·  ";
         info += "cook " + formatMs(view_.cookMs);
-        if (const NodeStatus* st = session_.evaluator().status(node->id); st && st->cooked) info += " (node " + formatMs(st->cookMs) + ")";
+        if (Evaluator* evp = viewEvaluator())
+            if (const NodeStatus* st = evp->status(node->id); st && st->cooked) info += " (node " + formatMs(st->cookMs) + ")";
+        if (view_.renders > 0) info += "  ·  render " + formatMs(view_.renderMs) + " " + (view_.backend.empty() ? "CPU" : view_.backend);
+        testRecordText("vp:timing", info);
         const float w = ImGui::CalcTextSize(info.c_str()).x;
         ImGui::SameLine();
         const float avail = ImGui::GetContentRegionAvail().x;
@@ -458,7 +571,7 @@ void App::viewportGeometry(ImVec2 avail) {
     ImGuiIO& io = ImGui::GetIO();
     PreviewOptions& po = view_.po;
 
-    if (session_.graph().find(session_.graph().displayNode) && view_.error.empty()) {
+    if (viewGraph().find(viewGraph().displayNode) && view_.error.empty()) {
         // camera interaction
         const bool active = ImGui::IsItemActive();
         const bool panning = active && (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0) || (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0) && io.KeyShift));
@@ -516,12 +629,193 @@ void App::viewportGeometry(ImVec2 avail) {
         std::snprintf(cam, sizeof(cam), "yaw %.0f  pitch %.0f%s", po.yaw, po.pitch, view_.interacting ? "  (draft)" : "");
         const float w = ImGui::CalcTextSize(cam).x;
         dl->AddText(ImVec2(p1.x - w - 8, p1.y - ImGui::GetTextLineHeight() - 6), IM_COL32(170, 172, 180, 160), cam);
-    } else if (!session_.graph().find(session_.graph().displayNode)) {
+    } else if (!viewGraph().find(viewGraph().displayNode)) {
         const char* hint = "Nothing to show";
         const ImVec2 ts = ImGui::CalcTextSize(hint);
         dl->AddText(ImVec2(p0.x + (avail.x - ts.x) * 0.5f, p0.y + (avail.y - ts.y) * 0.5f), IM_COL32(120, 122, 130, 255), hint);
     }
     dl->PopClipRect();
+}
+
+} // namespace vfx::app
+
+// ---------------------------------------------------------------- playblast (REQ-GUI-014)
+
+namespace vfx::app {
+
+namespace {
+std::string fileSafe(std::string s) {
+    for (char& ch : s)
+        if (!std::isalnum((unsigned char)ch) && ch != '_' && ch != '-') ch = '_';
+    return s.empty() ? std::string("node") : s;
+}
+} // namespace
+
+std::vector<std::string> App::playblast(const PlayblastSettings& ps, std::string* error) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> written;
+    auto fail = [&](const std::string& msg) {
+        if (error) *error = msg;
+        status("Playblast: " + msg, true);
+        session_.log("gui", "playblast", msg, true);
+        return std::vector<std::string>();
+    };
+    Graph& g = viewGraph();
+    const Node* node = g.find(g.displayNode);
+    if (!node) return fail("no display node: double-click a node to show it first");
+    if (ps.directory.empty()) return fail("choose an output directory");
+    const int step = std::max(1, ps.step);
+    const int64_t a = std::min(ps.start, ps.end), b = std::max(ps.start, ps.end);
+    std::vector<double> frames;
+    int effectiveStep = step;
+    for (;;) {
+        frames.clear();
+        for (int64_t f = a; f <= b && frames.size() <= 100000; f += effectiveStep) frames.push_back((double)f);
+        if (!ps.contactSheet || frames.size() <= 64) break;
+        effectiveStep *= 2; // a contact sheet holds at most 64 cells
+    }
+    if (!ps.contactSheet && frames.size() > 10000) return fail("more than 10000 frames: use a larger step");
+    std::error_code ec;
+    fs::path dir = fs::path(ps.directory);
+    if (dir.is_relative()) dir = fs::path(session_.projectDirectory()) / dir;
+    fs::create_directories(dir, ec);
+    if (!fs::is_directory(dir, ec)) return fail("cannot create directory '" + dir.string() + "'");
+
+    // The viewport's camera and display options; an automatic camera is framed once, on the data shown
+    // now, so that the camera holds still over the range (an effect grows inside a fixed frame).
+    const DataType type = node->def->outputs.empty() ? DataType::None : node->def->outputs[(size_t)std::clamp(view_.output, 0, (int)node->def->outputs.size() - 1)].type;
+    PreviewOptions ro = view_.po;
+    ro.output = view_.output;
+    ro.size = ps.contactSheet ? std::clamp(ps.size, 32, 512) : std::clamp(ps.size, 32, 2048);
+    if (type != DataType::Image && !view_.manualCamera) {
+        Camera base;
+        base.yaw = ro.yaw;
+        base.pitch = ro.pitch;
+        base.fovY = ro.fov;
+        const Camera cam = Camera::framing(dataBounds(view_.data), base, 1.0f);
+        ro.distance = cam.distance;
+        ro.target = cam.target;
+        ro.hasTarget = true;
+    }
+    if (type == DataType::Scene) {
+        ro.grid = view_.sceneGrid;
+        ro.hasBackground = view_.sceneBgOverride;
+        ro.background = view_.sceneBg;
+    }
+    const std::string base = fileSafe(node->name);
+    const double t0 = nowSeconds();
+    std::vector<ImagePtr> cells;
+    std::vector<std::string> labels;
+    try {
+        for (double f : frames) {
+            ro.frame = f;
+            std::shared_ptr<Image> img = session_.renderPreview(*node, ro);
+            if (type != DataType::Image) applyViewExposure(*img, ro.exposure);
+            if (ps.contactSheet) {
+                cells.push_back(img);
+                char lb[32];
+                std::snprintf(lb, sizeof(lb), "f%lld", (long long)f);
+                labels.push_back(lb);
+                continue;
+            }
+            char name[64];
+            std::snprintf(name, sizeof(name), ".%04lld.png", (long long)f);
+            const std::string path = (dir / (base + name)).string();
+            const std::vector<uint8_t> png = encodePreviewPng(*img);
+            std::string werr;
+            if (!writeFileBytes(path, png.data(), png.size(), &werr)) return fail("cannot write '" + path + "': " + werr);
+            written.push_back(path);
+        }
+        if (ps.contactSheet && !cells.empty()) {
+            const int columns = std::max(1, (int)std::ceil(std::sqrt((double)cells.size())));
+            std::shared_ptr<Image> sheet = makeContactSheet(cells, columns, ro.size, labels);
+            const std::string path = (dir / (base + "_contact.png")).string();
+            const std::vector<uint8_t> png = encodePreviewPng(*sheet);
+            std::string werr;
+            if (!writeFileBytes(path, png.data(), png.size(), &werr)) return fail("cannot write '" + path + "': " + werr);
+            written.push_back(path);
+        }
+    } catch (const std::exception& e) {
+        if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
+        return fail(e.what());
+    }
+    if (window_ && glfwGetCurrentContext() != window_) glfwMakeContextCurrent(window_);
+    char msg[512];
+    std::snprintf(msg, sizeof(msg), "%s: %zu frame(s) of %s -> %s (%s%s)", ps.contactSheet ? "contact sheet" : "PNG sequence", frames.size(), node->name.c_str(),
+                  ps.contactSheet ? written.empty() ? "?" : written[0].c_str() : dir.string().c_str(), formatMs((nowSeconds() - t0) * 1000.0).c_str(),
+                  ps.contactSheet && effectiveStep != step ? (", step widened to " + std::to_string(effectiveStep)).c_str() : "");
+    playblastResult_ = msg;
+    status(std::string("Playblast ") + msg);
+    session_.log("gui", "playblast", msg);
+    return written;
+}
+
+void App::openPlayblast() {
+    const ProjectSettings& st = session_.graph().settings;
+    PlayblastSettings& ps = playblastSettings;
+    if (ps.start == 0 && ps.end == 0) {
+        ps.start = st.frameStart;
+        ps.end = st.frameEnd;
+    }
+    if (ps.directory.empty()) ps.directory = (std::filesystem::path(session_.projectDirectory()) / "playblast").string();
+    openPlayblast_ = true;
+    redrawFrames_ = std::max(redrawFrames_, 3);
+}
+
+void App::drawPlayblastPopup() {
+    if (openPlayblast_) {
+        ImGui::OpenPopup("Playblast");
+        openPlayblast_ = false;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("Playblast", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    PlayblastSettings& ps = playblastSettings;
+    const Node* node = viewGraph().find(viewGraph().displayNode);
+    ImGui::TextColored(kColAccent, "%s", node ? node->name.c_str() : "(no display node)");
+    ImGui::SameLine();
+    ImGui::TextDisabled("rendered with the viewport camera, options and exposure");
+    if (ImGui::RadioButton("PNG sequence", !ps.contactSheet)) ps.contactSheet = false;
+    testRecord("pb:sequence");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Contact sheet", ps.contactSheet)) ps.contactSheet = true;
+    testRecord("pb:contact");
+    ImGui::SetNextItemWidth(80);
+    ImGui::InputInt("start", &ps.start, 0, 0);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    ImGui::InputInt("end", &ps.end, 0, 0);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(60);
+    ImGui::InputInt("step", &ps.step, 0, 0);
+    ps.step = std::clamp(ps.step, 1, 100000);
+    ps.start = std::clamp(ps.start, -1000000, 1000000);
+    ps.end = std::clamp(ps.end, -1000000, 1000000);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    ImGui::InputInt(ps.contactSheet ? "cell px" : "size px", &ps.size, 0, 0);
+    ps.size = std::clamp(ps.size, 32, ps.contactSheet ? 512 : 2048);
+    const int64_t count = (std::abs((int64_t)ps.end - (int64_t)ps.start)) / ps.step + 1;
+    ImGui::TextDisabled("%lld frame(s)%s", (long long)count, ps.contactSheet && count > 64 ? " - more than 64: the step is widened" : "");
+    ImGui::SetNextItemWidth(420);
+    ImGui::InputText("##pb_dir", &ps.directory);
+    testRecord("pb:dir");
+    ImGui::SameLine();
+    if (recButton("pb:browse", "Browse...")) {
+        ImGui::CloseCurrentPopup();
+        fileDialog.open(FileDialog::Mode::Directory, "Playblast To (select or name a directory)", {}, ps.directory, [this](const std::string& path) {
+            playblastSettings.directory = path;
+            openPlayblast_ = true;
+        });
+    }
+    if (!playblastResult_.empty()) ImGui::TextDisabled("last: %s", playblastResult_.c_str());
+    ImGui::Separator();
+    if (recButton("pb:render", "Render", ImVec2(100, 0))) {
+        playblast(ps);
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (recButton("pb:cancel", "Cancel", ImVec2(100, 0)) || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::GetIO().WantTextInput)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 } // namespace vfx::app

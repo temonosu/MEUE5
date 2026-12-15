@@ -7,7 +7,9 @@
 //      tools/call create_node, tools/call render_preview) through the main-thread queue; the node
 //      appears in the GUI graph and the Activity log records source=mcp
 //   5. undo reverts the MCP change
-//   6. simulated user input (selftest_interaction.cpp)
+//   2b. scenes (selftest_scene.cpp)
+//   6. simulated user input (selftest_interaction.cpp); 6c. renderer / playback / playblast / file params;
+//      6d. subnets, loops and assets (selftest_subnets.cpp)
 //   7. screenshots: main.png, recipe_<name>.png (+ geometry / image / params / graph / activity views)
 #include "app/selftest_util.h"
 
@@ -81,8 +83,14 @@ int runSelfTest(App& app, GLFWwindow* window, const std::string& dir) {
     }
     c.ok(!threw, "4 frames drawn with the default layout");
     c.ok(off.width() > 0 && off.height() > 0, "offscreen framebuffer " + std::to_string(off.width()) + "x" + std::to_string(off.height()));
-    for (const char* p : {"Viewport", "Node Graph", "Parameters", "Timeline", "Inspector", "Activity"}) c.ok(panelOk(p), std::string("panel '") + p + "' is docked and visible");
+    for (const char* p : {"Viewport", "Node Graph", "Parameters", "Timeline", "Inspector", "Activity", "Assets"}) c.ok(panelOk(p), std::string("panel '") + p + "' is docked and visible");
     if (ImGuiWindow* t = ImGui::FindWindowByName("Timeline")) c.ok(t->Size.y < 120, "timeline is a strip (" + std::to_string((int)t->Size.y) + " pt high)");
+    // Renderer (REQ-GUI-013): the GUI starts with auto unless --renderer / VFXTOOL_RENDERER say otherwise.
+    // Steps 1-6b then check the pictures with the CPU reference renderer (deterministic); step 6c covers
+    // the renderer menu, the GPU and a recipe sweep on the GPU.
+    if (!app.options().rendererGiven) c.ok(renderBackend() == RenderBackend::Auto, std::string("renderer: the GUI starts with the auto renderer (") + renderBackendName(renderBackend()) + ")");
+    else c.ok(renderBackend() == app.options().renderer, std::string("renderer: the GUI starts with the renderer given on the command line / VFXTOOL_RENDERER (") + renderBackendName(renderBackend()) + ")");
+    if (renderBackend() != RenderBackend::Cpu) app.setRenderer(RenderBackend::Cpu);
 
     // ------------------------------------------------------------ demo graph + main screenshot
     std::printf("demo graph\n");
@@ -149,6 +157,10 @@ int runSelfTest(App& app, GLFWwindow* window, const std::string& dir) {
                                                                               (vi.error.empty() ? "" : " error: " + vi.error) + (vi.uniform && vi.hasTexture ? " (flat!)" : ""));
         off.writePng((fs::path(dir) / ("recipe_" + safeName(r.name) + ".png")).string(), &err);
     }
+
+    // ------------------------------------------------------------ 2b. scenes (REQ-GUI-012)
+    std::printf("2b. scenes\n");
+    runScenePass(app, window, off, dir, c);
 
     // ------------------------------------------------------------ 3. every node type in the Parameters panel
     std::printf("3. parameters panel for every node type\n");
@@ -272,6 +284,10 @@ int runSelfTest(App& app, GLFWwindow* window, const std::string& dir) {
     runInteractionPass(app, window, off, dir, c);
     std::printf("6b. interaction: edits in progress, undo grouping, key routing, dialogs\n");
     runEditSafetyPass(app, window, off, dir, c);
+    std::printf("6c. renderer, playback, playblast, file parameters\n");
+    runViewerToolsPass(app, window, off, dir, c);
+    std::printf("6d. subnets, loops and assets\n");
+    runSubnetPass(app, window, off, dir, c);
 
     // ------------------------------------------------------------ graph close-up
     s.newProject();

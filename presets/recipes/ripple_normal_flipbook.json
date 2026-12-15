@@ -1,0 +1,113 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Rain Ripples (Normal Flipbook)",
+    "category": "Simulation",
+    "description": "Raindrops falling on a puddle: sim.ripple solves the 2D wave equation on a tileable 128 px height field (random drops, wrap boundary, damping), img.normalmap turns the heights into a DirectX tangent-space normal map and out.flipbook packs 64 frames into an 8x8 SubUV atlas (T_RainRipples_N, normal-map compression, sRGB off, wrap addressing, loop cross-fade). Tweak drop_rate (rain intensity), drop_radius, wave_speed, damping (ring life) and the normal strength. In UE5 sample it with a Flipbook node (8x8, time-driven) in the Normal input of a wet-ground or puddle material, tiled with world-aligned UVs; blend it with the base normal by a puddle mask."
+  },
+  "settings": {
+    "name": "RainRipples",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {}
+  },
+  "display_node": "ripple_normals",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "rain_ripples",
+      "type": "sim.ripple",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Rain drops on a tileable 128 px water patch (wrap boundary). drop_rate = drops per second, wave_speed in patch widths per second, damping = how fast rings fade.",
+      "params": {
+        "width": 128,
+        "height": 128,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "time_scale": 1.0,
+        "wave_speed": 0.25,
+        "damping": 1.5,
+        "boundary": "wrap",
+        "drop_rate": 10.0,
+        "drop_radius": 0.025,
+        "drop_strength": 1.5,
+        "drop_start": 0.0,
+        "drop_end": 100000.0,
+        "seed": 7,
+        "output_scale": 0.5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "ripple_normals",
+      "type": "img.normalmap",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Height -> tangent-space normal (DirectX green, UE default). strength = ripple steepness; repeat keeps the tile seamless.",
+      "params": {
+        "strength": 16.0,
+        "format": "directx",
+        "wrap": "repeat",
+        "height_in_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "rain_ripples",
+            "output": "height"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "ripple_flipbook_out",
+      "type": "out.flipbook",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "8x8 SubUV of 128 px cells (1024 atlas), normal-map compression, linear, wrap addressing so the tile repeats on a puddle plane. loop_blend 8 cross-fades the end into the start.",
+      "params": {
+        "name": "RainRipples_N",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 8,
+        "loop": true,
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "normalmap",
+        "motion_vectors": false,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "wrap",
+        "mipmaps": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ripple_normals",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

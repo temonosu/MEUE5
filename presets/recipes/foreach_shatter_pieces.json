@@ -1,0 +1,335 @@
+{
+ "vfxtool": "project",
+ "version": 2,
+ "recipe": {
+  "title": "For-Each Debris Kit",
+  "category": "Mesh",
+  "description": "A fractured block whose pieces are processed one at a time by a flow.foreach loop: every piece gets its own 0-1 UVs, a bottom-to-top colour gradient with a per-piece tint ($ITER) and its own cell in a grid, grounded and centred, so the result is a kit of separate debris meshes (SM_DebrisKit). Look inside the loop with get_graph {parent: \"pieces\"} and at one pass with inspect_node {node: \"pieces/to_cell\", iteration: 3}; the loop node carries the promoted parameters columns, spacing and tint_variation. Change the fracture (count, $SEED) and only the loop body re-cooks. In UE5 use the pieces as Niagara mesh-particle debris or place them by hand."
+ },
+ "settings": {
+  "name": "DebrisKit",
+  "fps": 30.0,
+  "frame_start": 0,
+  "frame_end": 23,
+  "export_dir": "export",
+  "ue_content_path": "/Game/VFX/Generated",
+  "globals": {
+   "SEED": 0.0
+  }
+ },
+ "display_node": "pieces",
+ "nodes": [
+  {
+   "id": 2,
+   "name": "block",
+   "type": "geo.box",
+   "pos": [
+    0.0,
+    0.0
+   ],
+   "comment": "The object to break. Replace it with any closed mesh (geo.load + geo.matchsize).",
+   "params": {
+    "size": [
+     2.0,
+     1.2,
+     0.4
+    ],
+    "center": [
+     0.0,
+     0.6,
+     0.0
+    ],
+    "divisions": 1
+   },
+   "inputs": {}
+  },
+  {
+   "id": 3,
+   "name": "fracture",
+   "type": "geo.voronoifracture",
+   "pos": [
+    220.0,
+    0.0
+   ],
+   "comment": "Writes the int attribute piece that the loop splits by.",
+   "params": {
+    "count": 12,
+    "seed": {
+     "expr": "$SEED"
+    },
+    "gap": 0.0,
+    "min_thickness": 0.02
+   },
+   "inputs": {
+    "geometry": [
+     {
+      "node": "block",
+      "output": "geometry"
+     }
+    ]
+   }
+  },
+  {
+   "id": 4,
+   "name": "pieces",
+   "type": "flow.foreach",
+   "pos": [
+    440.0,
+    0.0
+   ],
+   "comment": "Runs its inner graph once per piece (get_graph {parent: \"pieces\"}). spacing / columns lay the pieces out as a debris kit.",
+   "params": {
+    "method": "attribute",
+    "attribute": "piece",
+    "count": 4,
+    "gather": "merge",
+    "combine": "add",
+    "max_iterations": 1000,
+    "columns": 4,
+    "spacing": 1.2,
+    "tint_variation": 0.35
+   },
+   "inputs": {
+    "piece": [
+     {
+      "node": "fracture",
+      "output": "geometry"
+     }
+    ]
+   },
+   "interface": {
+    "params": [
+     {
+      "name": "columns",
+      "label": "Columns",
+      "type": "int",
+      "default": 4,
+      "min": 1.0,
+      "max": 16.0,
+      "hard_min": true,
+      "help": "Pieces per row of the kit layout."
+     },
+     {
+      "name": "spacing",
+      "label": "Spacing",
+      "type": "float",
+      "default": 1.2,
+      "min": 0.0,
+      "max": 5.0,
+      "hard_min": true,
+      "help": "Distance between the cells of the kit layout in metres."
+     },
+     {
+      "name": "tint_variation",
+      "label": "Tint Variation",
+      "type": "float",
+      "default": 0.35,
+      "min": 0.0,
+      "max": 1.0,
+      "hard_min": true,
+      "hard_max": true,
+      "help": "How much the colour differs from piece to piece (0 = all the same grey)."
+     }
+    ]
+   },
+   "subgraph": {
+    "display_node": "kit",
+    "nodes": [
+     {
+      "id": 5,
+      "name": "piece",
+      "type": "flow.input_geo",
+      "pos": [
+       0.0,
+       0.0
+      ],
+      "params": {
+       "index": 0,
+       "optional": false,
+       "loop": "auto",
+       "description": "The fractured geometry; inside the loop this node yields one piece at a time."
+      },
+      "inputs": {}
+     },
+     {
+      "id": 6,
+      "name": "kit",
+      "type": "flow.output_geo",
+      "pos": [
+       880.0,
+       0.0
+      ],
+      "params": {
+       "index": 0,
+       "description": "All processed pieces merged."
+      },
+      "inputs": {
+       "geometry": [
+        {
+         "node": "to_cell",
+         "output": "geometry"
+        }
+       ]
+      }
+     },
+     {
+      "id": 7,
+      "name": "piece_uv",
+      "type": "geo.uvproject",
+      "pos": [
+       220.0,
+       0.0
+      ],
+      "comment": "Every piece gets its own 0-1 UV square: the bounding box here is that of the single piece.",
+      "params": {
+       "mode": "planar",
+       "axis": "z",
+       "fit_bounds": true,
+       "class": "vertex"
+      },
+      "inputs": {
+       "geometry": [
+        {
+         "node": "piece",
+         "output": "geometry"
+        }
+       ]
+      }
+     },
+     {
+      "id": 8,
+      "name": "piece_tint",
+      "type": "geo.color",
+      "pos": [
+       440.0,
+       0.0
+      ],
+      "comment": "Dark-to-light gradient from the bottom to the top of each piece, tinted by the piece number ($ITER).",
+      "params": {
+       "mode": "ramp",
+       "color": [
+        {
+         "expr": "1 - ch(\"../tint_variation\") * (0.5 + 0.5 * sin($ITER * 2.4))"
+        },
+        {
+         "expr": "1 - ch(\"../tint_variation\") * (0.5 + 0.5 * sin($ITER * 2.4 + 2.1))"
+        },
+        {
+         "expr": "1 - ch(\"../tint_variation\") * (0.5 + 0.5 * sin($ITER * 2.4 + 4.2))"
+        },
+        1.0
+       ],
+       "source": "bbox_y",
+       "attribute": "",
+       "color_ramp": {
+        "interp": "linear",
+        "keys": [
+         {
+          "pos": 0.0,
+          "value": [
+           0.25,
+           0.25,
+           0.25,
+           1.0
+          ]
+         },
+         {
+          "pos": 1.0,
+          "value": [
+           1.0,
+           1.0,
+           1.0,
+           1.0
+          ]
+         }
+        ]
+       },
+       "alpha_ramp": {
+        "interp": "linear",
+        "keys": [
+         {
+          "pos": 0.0,
+          "value": 1.0
+         }
+        ]
+       },
+       "write_alpha": true,
+       "class": "point",
+       "seed": 0
+      },
+      "inputs": {
+       "geometry": [
+        {
+         "node": "piece_uv",
+         "output": "geometry"
+        }
+       ]
+      }
+     },
+     {
+      "id": 9,
+      "name": "to_cell",
+      "type": "geo.matchsize",
+      "pos": [
+       660.0,
+       0.0
+      ],
+      "comment": "Centres the piece on its own grid cell and puts it on the ground: each piece ends up with a usable pivot.",
+      "params": {
+       "target": [
+        {
+         "expr": "(($ITER % ch(\"../columns\")) - (ch(\"../columns\") - 1) / 2) * ch(\"../spacing\")"
+        },
+        0.0,
+        {
+         "expr": "floor($ITER / ch(\"../columns\")) * ch(\"../spacing\")"
+        }
+       ],
+       "justify_x": "center",
+       "justify_y": "min",
+       "justify_z": "center",
+       "fit": "none",
+       "size": [
+        1.0,
+        1.0,
+        1.0
+       ]
+      },
+      "inputs": {
+       "geometry": [
+        {
+         "node": "piece_tint",
+         "output": "geometry"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": 10,
+   "name": "debris_kit",
+   "type": "out.mesh",
+   "pos": [
+    660.0,
+    0.0
+   ],
+   "comment": "One mesh with all pieces laid out; split it by element in the DCC or use it for Niagara mesh particles.",
+   "params": {
+    "name": "DebrisKit",
+    "format": "glb",
+    "vertex_colors": true,
+    "compute_normals": true
+   },
+   "inputs": {
+    "geometry": [
+     {
+      "node": "pieces",
+      "output": "kit"
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,270 @@
+{
+  "vfxtool": "asset",
+  "version": 1,
+  "name": "wispy_noise",
+  "label": "Wispy Noise",
+  "category": "Image/Generate",
+  "description": "Tileable wispy noise: ridged filaments bent by a second noise (domain warp). A base mask for fire, smoke and magic textures; animate it with speed or scroll it in the material.",
+  "asset_version": "1.0",
+  "kind": "flow.subnet",
+  "params": {
+    "size": 512,
+    "scale": 3.0,
+    "warp": 0.12,
+    "detail": 5,
+    "contrast": 2.5,
+    "seed": 0,
+    "speed": 0.2
+  },
+  "interface": {
+    "params": [
+      {
+        "name": "size",
+        "label": "Size",
+        "type": "int",
+        "default": 512,
+        "min": 16.0,
+        "max": 4096.0,
+        "hard_min": true,
+        "hard_max": true,
+        "help": "Width and height of the image in pixels."
+      },
+      {
+        "name": "scale",
+        "label": "Scale",
+        "type": "float",
+        "default": 3.0,
+        "min": 1.0,
+        "max": 16.0,
+        "hard_min": true,
+        "help": "Number of wisps across the image. Whole numbers keep the image seamlessly tileable."
+      },
+      {
+        "name": "warp",
+        "label": "Warp",
+        "type": "float",
+        "default": 0.12,
+        "min": 0.0,
+        "max": 0.5,
+        "hard_min": true,
+        "help": "How far the wisps are bent by the warp noise, in UV units. 0 gives plain ridged noise."
+      },
+      {
+        "name": "detail",
+        "label": "Detail",
+        "type": "int",
+        "default": 5,
+        "min": 1.0,
+        "max": 8.0,
+        "hard_min": true,
+        "hard_max": true,
+        "help": "Fractal octaves: more adds finer filaments."
+      },
+      {
+        "name": "contrast",
+        "label": "Contrast",
+        "type": "float",
+        "default": 2.5,
+        "min": 1.0,
+        "max": 8.0,
+        "hard_min": true,
+        "help": "1 keeps the noise as it is; higher values cut away the dark part and leave thinner wisps on black."
+      },
+      {
+        "name": "seed",
+        "label": "Seed",
+        "type": "int",
+        "default": 0,
+        "min": 0.0,
+        "max": 1000.0,
+        "help": "Random seed: another value gives another pattern of the same character."
+      },
+      {
+        "name": "speed",
+        "label": "Speed",
+        "type": "float",
+        "default": 0.2,
+        "min": 0.0,
+        "max": 4.0,
+        "help": "Evolution speed in noise units per second (the pattern boils in place). 0 gives a still image."
+      }
+    ]
+  },
+  "subgraph": {
+    "display_node": "image",
+    "nodes": [
+      {
+        "id": 2,
+        "name": "base",
+        "type": "img.noise",
+        "pos": [
+          0.0,
+          0.0
+        ],
+        "comment": "The wisps: ridged noise, stretched so the filaments run vertically.",
+        "params": {
+          "width": {
+            "expr": "ch(\"../size\")"
+          },
+          "height": {
+            "expr": "ch(\"../size\")"
+          },
+          "basis": "perlin",
+          "fractal": "ridged",
+          "scale": {
+            "expr": "ch(\"../scale\")"
+          },
+          "stretch": [
+            2.0,
+            1.0
+          ],
+          "octaves": {
+            "expr": "ch(\"../detail\")"
+          },
+          "lacunarity": 2.0,
+          "gain": 0.5,
+          "offset": [
+            0.0,
+            0.0,
+            {
+              "expr": "$T * ch(\"../speed\")"
+            }
+          ],
+          "seed": {
+            "expr": "ch(\"../seed\")"
+          },
+          "tileable": true,
+          "loop_period": 0,
+          "jitter": 1.0,
+          "invert": false
+        },
+        "inputs": {}
+      },
+      {
+        "id": 3,
+        "name": "bend",
+        "type": "img.noise",
+        "pos": [
+          0.0,
+          110.0
+        ],
+        "comment": "Low-frequency field whose gradient bends the wisps.",
+        "params": {
+          "width": {
+            "expr": "ch(\"../size\")"
+          },
+          "height": {
+            "expr": "ch(\"../size\")"
+          },
+          "basis": "perlin",
+          "fractal": "fbm",
+          "scale": {
+            "expr": "max(1, round(ch(\"../scale\") * 0.5))"
+          },
+          "stretch": [
+            1.0,
+            1.0
+          ],
+          "octaves": 3,
+          "lacunarity": 2.0,
+          "gain": 0.5,
+          "offset": [
+            0.0,
+            0.0,
+            {
+              "expr": "$T * ch(\"../speed\") * 0.5"
+            }
+          ],
+          "seed": {
+            "expr": "ch(\"../seed\") + 17"
+          },
+          "tileable": true,
+          "loop_period": 0,
+          "jitter": 1.0,
+          "invert": false
+        },
+        "inputs": {}
+      },
+      {
+        "id": 4,
+        "name": "warp_wisps",
+        "type": "img.warp",
+        "pos": [
+          220.0,
+          40.0
+        ],
+        "params": {
+          "mode": "gradient",
+          "strength": {
+            "expr": "ch(\"../warp\")"
+          },
+          "wrap": "repeat"
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "base",
+              "output": "image"
+            }
+          ],
+          "map": [
+            {
+              "node": "bend",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 5,
+        "name": "shape_contrast",
+        "type": "img.levels",
+        "pos": [
+          440.0,
+          40.0
+        ],
+        "params": {
+          "in_black": {
+            "expr": "clamp(1 - 1 / max(ch(\"../contrast\"), 1), 0, 0.98)"
+          },
+          "in_white": 1.0,
+          "gamma": 1.0,
+          "out_black": 0.0,
+          "out_white": 1.0,
+          "channels": "rgb",
+          "clamp": true
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "warp_wisps",
+              "output": "image"
+            }
+          ]
+        }
+      },
+      {
+        "id": 6,
+        "name": "image",
+        "type": "flow.output_image",
+        "pos": [
+          660.0,
+          40.0
+        ],
+        "params": {
+          "index": 0,
+          "description": "Greyscale wisps (RGB equal, alpha 1), tileable."
+        },
+        "inputs": {
+          "image": [
+            {
+              "node": "shape_contrast",
+              "output": "image"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "assets": {}
+}
