@@ -58,6 +58,14 @@ build/vfxtool --recipe fire_flipbook  # レシピを適用して起動
 build/vfxtool my.vfxproj --no-mcp     # プロジェクトを開く。MCP サーバーなし
 ```
 
+macOS では、アイコンのダブルクリックや Dock から起動できるアプリにもできる。
+
+```sh
+tools/make_macos_app.sh               # build/VFXTool.app を作る（GUI をビルドし直したら再実行）
+```
+
+できた `VFXTool.app` を「アプリケーション」フォルダや Dock に置いて起動する。Finder から起動したときの作業フォルダはホームフォルダになる。
+
 メニューの Recipes からレシピを選び、Node Graph でノードを選んで Parameters を編集し、Viewport で確認して File → Export Assets… で書き出す。
 
 ### CLI

@@ -178,6 +178,8 @@ int main(int argc, char** argv) {
         } else if (a == "--version") {
             std::printf("%s %s\n", VFX_PRODUCT_NAME, VFX_VERSION);
             return 0;
+        } else if (a.rfind("-psn_", 0) == 0) {
+            // Process serial number some macOS versions pass to apps started from Finder: ignore it.
         } else if (!a.empty() && a[0] == '-') {
             std::fprintf(stderr, "vfxtool: unknown option '%s'\n%s", a.c_str(), kUsage);
             return 2;
@@ -210,6 +212,15 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__)
     // Headless runs must not show a Dock icon or menu bar, nor take focus from the user.
     if (opt.headless()) glfwInitHint(GLFW_COCOA_MENUBAR, GLFW_FALSE);
+    // Inside VFXTool.app GLFW would otherwise change into Contents/Resources, and new files would be
+    // written into the app bundle. An app started from Finder or the Dock runs in "/": use the home folder.
+    glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
+    {
+        std::error_code ec;
+        const char* home = std::getenv("HOME");
+        if (home && *home && std::filesystem::current_path(ec) == std::filesystem::path("/"))
+            std::filesystem::current_path(home, ec);
+    }
 #endif
     if (!glfwInit()) {
         std::fprintf(stderr, "vfxtool: cannot initialise GLFW\n");
