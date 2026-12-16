@@ -31,6 +31,13 @@ enum Slot : int {
     kSlotSceneBg = 38,     // Resources::image2D: background rows
     kSlotSceneKernel = 39, // Resources::table1D: bloom kernel
     kSlotSceneDummy = 40,  // Resources::image2D: 1x1 texture bound to sampler units a pass does not use
+    // Decals (docs/spec/24-decals.md §4.5): opaque G-buffer and DBuffer, internal resolution, RGBA32F.
+    kSlotSceneGbAlb = 60, // albedo before lighting, receiver flag
+    kSlotSceneGbNrm = 61, // shading normal
+    kSlotSceneGbPos = 62, // world position
+    kSlotSceneDbA = 63,   // decal albedo (rgb premultiplied, a = remaining base weight)
+    kSlotSceneDbN = 64,   // decal normal (same)
+    kSlotSceneDbE = 65,   // decal emissive (rgb), hit count (a)
 };
 
 } // namespace vfx::gpu

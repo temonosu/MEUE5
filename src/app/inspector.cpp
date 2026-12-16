@@ -105,7 +105,7 @@ void sceneTab(const Scene& sc) {
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(it.name.empty() ? "(unnamed)" : it.name.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(it.kind == SceneItemKind::Sprites ? "sprites" : "mesh");
+            ImGui::TextUnformatted(sceneItemKindName(it.kind));
             ImGui::TableNextColumn();
             const SceneBlend b = it.material.blend;
             const ImVec4 bc = b == SceneBlend::Additive ? ImVec4(1.0f, 0.75f, 0.35f, 1) : b == SceneBlend::Opaque ? kColMuted : ImVec4(0.6f, 0.8f, 1.0f, 1);

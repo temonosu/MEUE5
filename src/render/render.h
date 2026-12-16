@@ -84,8 +84,35 @@ enum class VolumeOutput : uint8_t {
     Alpha,          // opacity only (RGB = A = 1 - transmittance)
     SixWayPositive, // R = lit from camera right, G = lit from above, B = lit from behind (back light); A = opacity
     SixWayNegative, // R = lit from camera left, G = lit from below, B = lit from the front (camera); A = emission luminance
+    ToonData,       // toon G-buffer (docs/spec/25-toon.md §3): R = straight key-light value, G = opacity,
+                    // B = heat coverage 1 - exp(-heat), A = depth01 of the first opacity >= toon.alphaThreshold (1 = none)
 };
-bool parseVolumeOutput(std::string_view s, VolumeOutput& out); // "beauty" "alpha" "sixway_positive" "sixway_negative"
+// "beauty" "alpha" "sixway_positive" "sixway_negative" "toon_data"
+bool parseVolumeOutput(std::string_view s, VolumeOutput& out);
+
+// Toon (cel) shading of renderVolume (docs/spec/25-toon.md §3). With enabled = false (the default) nothing
+// changes. When enabled and output is Beauty or Alpha, the renderer marches a ToonData G-buffer and resolves
+// it in screen space (stepped light bands through `ramp`, hard alpha, stepped fire bands, outline, inner
+// lines where surfaces overlap at different depths, rim). Six-way outputs ignore it. Widths are in pixels.
+struct VolumeToonOptions {
+    bool enabled = false;
+    int bands = 3;                // light bands (0 = use the ramp directly, 1..16)
+    float bandSoftness = 0.0f;    // 0..1: smooth part of each band step
+    const Ramp* ramp = nullptr;   // colour by quantised light (0 = shadow, 1 = lit); null = toon::defaultRamp()
+    float smoothing = 0.0f;       // px: opacity-weighted blur of light / heat before quantising (0 = off)
+    int emissionBands = 4;        // fire bands from the heat coverage (2..16); colours from emissionRamp
+    bool hardAlpha = true;        // alpha = step(alphaThreshold) (softened by alphaSoftness)
+    float alphaThreshold = 0.5f;  // also the opacity that defines the depth of a pixel
+    float alphaSoftness = 0.0f;
+    float outlineWidth = 1.5f;    // silhouette line (0 = off)
+    bool outlineOutside = false;  // draw the outline just outside the silhouette (grows the alpha)
+    Vec4 lineColor{0.08f, 0.05f, 0.12f, 1.0f};
+    float innerLineWidth = 1.0f;  // lines where a nearer puff overlaps a farther one (0 = off)
+    float lineDepthThreshold = 0.08f; // depth step for inner lines, as a fraction of the bounds diagonal
+    float rimWidth = 0.0f;        // light-facing rim (0 = off)
+    Vec4 rimColor{1, 1, 1, 1};
+    float rimFacing = 0.3f;       // -1..1: how directly the edge must face the light
+};
 
 struct VolumeRenderOptions {
     int width = 512, height = 512;
@@ -130,6 +157,9 @@ struct VolumeRenderOptions {
     Vec3 detailOffset{0, 0, 0};         // noise-space offset (set to the volume's motion to keep the pattern on it)
     Vec3 shadowTint{1, 1, 1};           // per-channel light transmittance Ts^(1 / tint) (1 = neutral)
     Vec3 albedoDense{1, 1, 1};          // albedo multiplier reached at density >= 1 (1 = neutral)
+
+    // --- Toon shading (docs/spec/25-toon.md, REQ-TOON-010..013); off by default.
+    VolumeToonOptions toon;
 };
 
 // Ray-marches a scalar density volume (single scattering with shadow rays). Output is linear RGBA with

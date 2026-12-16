@@ -1,0 +1,240 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Toon Explosion Flipbook",
+    "category": "Flipbook",
+    "description": "Anime-style explosion: vol.puffs bursts 14 puffs outward (expand) with heat in their cores; the heat output drives img.rendervolume's temperature so shading=toon draws stepped fire bands (toon_emission_bands 4: red, orange, yellow, white-hot from emission_ramp) that cool into dark two-tone brown smoke with a near-black outline and inner lines. Exported as an 8x4 SubUV atlas T_ToonExplosion_SubUV8x4 on twos (64 frames, 256 px cells, supersample 2). Tweak puffs expand/radius for size, heat/heat_decay for how long it burns, emission_scale for more hot bands, toon_ramp for the smoke colour, $SEED for a new take. In UE5 play it as a SubUV sprite in Niagara with Sub UV blending (frame interpolation) OFF so the cel steps and lines stay crisp, in a translucent material (or masked with opacity clip 0.5 for a pure cel look; alpha is already hard)."
+  },
+  "settings": {
+    "name": "ToonExplosion",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "explosion_render",
+  "nodes": [
+    {
+      "name": "puffs",
+      "type": "vol.puffs",
+      "comment": "14 puffs thrown outward over 64 frames; heat 1.6 cooling with (1 - life)^2.5 so the fire turns to smoke mid-way.",
+      "params": {
+        "resolution": 72,
+        "size": [
+          3.4,
+          3.4,
+          3.4
+        ],
+        "center": [
+          0.0,
+          1.5,
+          0.0
+        ],
+        "mode": "burst",
+        "count": 14,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "duration": 64.0,
+        "origin": [
+          0.0,
+          0.9,
+          0.0
+        ],
+        "spread": [
+          0.3,
+          0.2,
+          0.3
+        ],
+        "radius": 0.36,
+        "stagger": 0.15,
+        "start_scale": 0.15,
+        "grow_time": 0.2,
+        "end_scale": 1.15,
+        "expand": 0.8,
+        "rise": 0.5,
+        "blend": 0.12,
+        "billow": 0.12,
+        "billow_frequency": 1.2,
+        "billow_octaves": 1,
+        "erode_start": 0.5,
+        "edge_softness": 0.07,
+        "heat": 1.6,
+        "heat_depth": 0.2,
+        "heat_decay": 2.5
+      },
+      "id": 1,
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "inputs": {}
+    },
+    {
+      "name": "explosion_render",
+      "type": "img.rendervolume",
+      "comment": "Toon render: 2 smoke bands (toon_ramp, dark brown) + 3 fire colours (emission_ramp at 1/3, 2/3, 1).",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.5,
+          0.0
+        ],
+        "projection": "orthographic",
+        "ortho_height": 3.4,
+        "density_scale": 14.0,
+        "shadow_density": 0.5,
+        "light_dir": [
+          0.6,
+          -0.7,
+          -0.2
+        ],
+        "emission_scale": 2.5,
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.35,
+                0.05,
+                0.03,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.34,
+              "value": [
+                0.85,
+                0.18,
+                0.05,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.67,
+              "value": [
+                1.0,
+                0.55,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.6,
+                1.4,
+                0.8,
+                1.0
+              ]
+            }
+          ]
+        },
+        "shading": "toon",
+        "toon_bands": 2,
+        "toon_smoothing": 3.0,
+        "toon_emission_bands": 4,
+        "opacity_mode": "hard",
+        "toon_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.045,
+                0.032,
+                0.035,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.15,
+                0.105,
+                0.085,
+                1.0
+              ]
+            }
+          ]
+        },
+        "line_color": [
+          0.02,
+          0.01,
+          0.015,
+          1.0
+        ],
+        "outline_width": 3.0,
+        "inner_line_width": 2.0
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puffs",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "puffs",
+            "output": "heat"
+          }
+        ]
+      },
+      "id": 2,
+      "pos": [
+        220.0,
+        0.0
+      ]
+    },
+    {
+      "name": "ToonExplosion_out",
+      "type": "out.flipbook",
+      "params": {
+        "name": "ToonExplosion",
+        "columns": 8,
+        "rows": 4,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 2.0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": false,
+        "address": "clamp",
+        "mipmaps": true,
+        "supersample": 2,
+        "edge_padding": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "explosion_render",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "8x4 cells on twos = 64 frames.",
+      "id": 3,
+      "pos": [
+        440.0,
+        0.0
+      ]
+    }
+  ]
+}

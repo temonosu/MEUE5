@@ -126,6 +126,7 @@ bool parseVolumeOutput(std::string_view s, VolumeOutput& out) {
     else if (s == "alpha") out = VolumeOutput::Alpha;
     else if (s == "sixway_positive") out = VolumeOutput::SixWayPositive;
     else if (s == "sixway_negative") out = VolumeOutput::SixWayNegative;
+    else if (s == "toon_data") out = VolumeOutput::ToonData;
     else return false;
     return true;
 }

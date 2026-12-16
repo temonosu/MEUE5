@@ -1616,3 +1616,123 @@ TEST_CASE("REQ-EXPORT-010..015: export node parameters match the spec") {
 }
 
 TEST_CASE("REQ-NFR-004: out.* node metadata") { checkNodeMetadata("out."); }
+
+// Any MaterialExpression* class the plans name (the plan executor looks classes up with getattr).
+static const char* const kFakeUnrealAnyExpression = R"PY(
+def __getattr__(name):
+    if name.startswith("MaterialExpression"):
+        cls = type(name, (_Obj,), {})
+        globals()[name] = cls
+        return cls
+    raise AttributeError(name)
+)PY";
+
+TEST_CASE("REQ-FX-037: out.flipbook material_target adds a particle-free material plan that the import script builds") {
+    // The node writes material_target only when it is not the default.
+    {
+        const std::string dir = freshDir("flipbook_target");
+        TestGraph t;
+        t.graph.settings.frameStart = 0;
+        t.graph.settings.frameEnd = 3;
+        Node& anim = t.add("img.wrangle", {{"width", 4}, {"height", 4}, {"code", "@C = set($F * 0.2, @uv.x, 0, 1);"}});
+        Node& def = t.add("out.flipbook", {{"name", "a"}, {"columns", 2}, {"rows", 2}}, "out_a");
+        Node& sa = t.add("out.flipbook", {{"name", "b"}, {"columns", 2}, {"rows", 2}, {"material_target", "standalone"}}, "out_b");
+        t.link(anim, def);
+        t.link(anim, sa);
+        CHECK(!runExport(t, def, dir).files[0].meta.contains("material_target"));
+        CHECK(runExport(t, sa, dir).files[0].meta["material_target"] == "standalone");
+    }
+
+    const std::string dir = freshDir("flipbook_standalone");
+    ProjectSettings s;
+    s.name = "Standalone";
+    s.ueContentPath = "/Game/VFX/S";
+    const json uv{{"columns", 4}, {"rows", 4}, {"frames", 14}, {"fps", 20.0}, {"loop", false}};
+    auto flipbook = [&](const char* name, const char* target, json extra = json::object()) {
+        json meta{{"name", name}, {"node", std::string("out_") + name}, {"srgb", true}, {"compression", "default"}, {"role", "color"}, {"sub_uv", uv}};
+        if (target) meta["material_target"] = target;
+        meta.update(extra);
+        return ExportedFile{at(dir, std::string(name) + ".png"), "flipbook", meta};
+    };
+    std::vector<ExportedFile> files = {
+        flipbook("T_Default_SubUV4x4", nullptr),
+        flipbook("T_Only_SubUV4x4", "standalone", json{{"motion_vector_texture", "T_Only_MV.png"}, {"motion_vector_strength", 0.08}}),
+        flipbook("T_Both_SubUV4x4", "both", json{{"emissive_scale", 3.0}}),
+        flipbook("T_Lin_SubUV4x4", "standalone", json{{"srgb", false}}), // linear data: no material at all
+        {at(dir, "T_Only_MV.png"), "texture", json{{"name", "T_Only_MV"}, {"node", "out_T_Only_SubUV4x4"}, {"srgb", false}, {"role", "motion_vector"}}},
+    };
+    for (const ExportedFile& f : files) std::ofstream(f.path) << "x";
+    const json m = writeExportPackage(dir, s, files);
+    std::map<std::string, json> metaByName;
+    for (const json& e : m["files"]) metaByName[e["meta"].value("name", std::string())] = e["meta"];
+    // particles (default): the manifest entry is unchanged.
+    CHECK(!metaByName["T_Default_SubUV4x4"].contains("standalone_material"));
+    CHECK(!metaByName["T_Default_SubUV4x4"].contains("material_target"));
+    CHECK(!metaByName["T_Lin_SubUV4x4"].contains("standalone_material"));
+    const json only = metaByName["T_Only_SubUV4x4"]["standalone_material"];
+    REQUIRE(only.is_object());
+    CHECK(only["name"] == "M_Only_SubUV4x4_Standalone");
+    CHECK(only["target"] == "standalone");
+    for (const json& n : only["nodes"]) {
+        const std::string c = n["class"].get<std::string>();
+        CHECK(c.find("Particle") == std::string::npos);
+        CHECK(c != "MaterialExpressionDynamicParameter");
+    }
+    std::set<std::string> params;
+    for (const json& n : only["nodes"]) params.insert(n["props"].value("parameter_name", std::string()));
+    for (const char* prm : {"StartTime", "Loop", "EffectTime", "BaseTex", "MotionVectorTex", "MotionVectorStrength"}) CHECK_MESSAGE(params.count(prm), prm);
+    CHECK(!params.count("CurvesTex"));
+    for (const json& n : only["nodes"]) {
+        if (n["props"].value("parameter_name", std::string()) == "EffectDuration") CHECK(n["props"]["default_value"].get<double>() == doctest::Approx(14.0 / 20.0));
+        if (n["props"].value("parameter_name", std::string()) == "MotionVectorStrength") CHECK(n["props"]["default_value"].get<double>() == doctest::Approx(0.08));
+        if (n["props"].value("parameter_name", std::string()) == "MotionVectorTex") CHECK(n["texture"]["asset"] == "T_Only_MV");
+        // Frames wrap at the 14 filled cells, not at the 16 of the grid.
+        if (n["class"] == "MaterialExpressionMultiply" && n["props"].contains("const_b") && n["props"]["const_b"] == 14.0) params.insert("#frames");
+    }
+    CHECK(params.count("#frames"));
+
+    if (!havePython()) {
+        MESSAGE("python3 not found: skipping the import script run");
+        return;
+    }
+    const std::string stub = freshDir("flipbook_standalone_stub");
+    {
+        std::ofstream f(at(stub, "unreal.py"));
+        f << kFakeUnreal << kFakeUnrealQuality << kFakeUnrealAnyExpression;
+    }
+    const std::string state = at(dir, "stub_state.json");
+    const std::string run = "VFX_STUB_STATE=\"" + state + "\" PYTHONPATH=\"" + stub + "\" PYTHONDONTWRITEBYTECODE=1 python3 \"" + at(dir, "import_to_unreal.py") +
+                            "\" > \"" + at(dir, "out.txt") + "\" 2>&1";
+    std::system(run.c_str());
+    const std::string out = readText(at(dir, "out.txt"));
+    CAPTURE(out);
+    REQUIRE(fs::exists(state));
+    const json r = json::parse(readText(at(dir, "import_result.json")));
+    const json st = json::parse(readText(state));
+    std::map<std::string, json> byPath;
+    for (const json& f : r["files"]) byPath[f["path"].get<std::string>()] = f;
+    auto hasMaterial = [&](const std::string& name) { return st["materials"].contains("/Game/VFX/S/" + name); };
+    CHECK(hasMaterial("M_Default_SubUV4x4"));
+    CHECK(!hasMaterial("M_Default_SubUV4x4_Standalone"));
+    CHECK(!hasMaterial("M_Only_SubUV4x4"));
+    CHECK(hasMaterial("M_Only_SubUV4x4_Standalone"));
+    CHECK(hasMaterial("M_Both_SubUV4x4"));
+    CHECK(hasMaterial("M_Both_SubUV4x4_Standalone"));
+    CHECK(!hasMaterial("M_Lin_SubUV4x4_Standalone"));
+    CHECK(byPath["T_Only_SubUV4x4.png"]["standalone_material"] == "/Game/VFX/S/M_Only_SubUV4x4_Standalone");
+    CHECK(!byPath["T_Only_SubUV4x4.png"]["standalone_notes"].empty());
+    CHECK(byPath["T_Both_SubUV4x4.png"]["material"] == "/Game/VFX/S/M_Both_SubUV4x4");
+    CHECK(byPath["T_Both_SubUV4x4.png"]["standalone_material"] == "/Game/VFX/S/M_Both_SubUV4x4_Standalone");
+    int standaloneExprs = 0;
+    for (const json& e : st["expressions"]) {
+        const std::string mat = e.value("_material", "");
+        if (mat.find("_Standalone") == std::string::npos) continue;
+        ++standaloneExprs;
+        const std::string cls = e.value("_class", "");
+        CHECK_MESSAGE(cls.find("Particle") == std::string::npos, mat << ": " << cls);
+        // The emissive-scaled atlas: Emissive defaults to its emissive_scale.
+        if (mat == "M_Both_SubUV4x4_Standalone" && e.value("parameter_name", "") == "Emissive") CHECK(e["default_value"].get<double>() == doctest::Approx(3.0));
+    }
+    CHECK(standaloneExprs > 50);
+    CHECK(out.find("standalone material M_Only_SubUV4x4_Standalone") != std::string::npos);
+}

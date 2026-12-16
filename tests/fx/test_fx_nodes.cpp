@@ -1,5 +1,6 @@
 // fx.* nodes, img.renderscene, out.effect and the UE material plans (docs/spec/19-effect-preview.md §3, §5).
 #include "test_util.h"
+#include "core/image_io.h"
 #include "core/scene.h"
 #include "export/export.h"
 #include "render/render.h"
@@ -734,4 +735,184 @@ TEST_CASE("REQ-FX-032: erosion threshold 0 disables erosion and its edge in the 
     REQUIRE(!edgeMul.empty());
     const std::string band = inputsOf(plan, edgeMul)["A"];
     CHECK(inputsOf(plan, band)["B"] == step);
+}
+
+// ------------------------------------------------------------------ particle-free (standalone) materials
+namespace {
+
+struct StandaloneExport {
+    json fx, meta;
+    std::vector<ExportedFile> files;
+};
+
+// A sprite flipbook layer (2x2 cells, from an exported texture) and a mesh layer that grows and erodes.
+StandaloneExport exportStandalone(const char* target, const std::string& dirName) {
+    TestGraph t;
+    t.graph.settings.frameStart = 0;
+    t.graph.settings.frameEnd = 9;
+    Node& atlas = t.add("img.constant", {{"width", 8}, {"height", 8}}, "atlas");
+    Node& atlasOut = t.add("out.texture", {{"name", "Atlas"}}, "atlas_out");
+    t.link(atlas, atlasOut, 0);
+    Node& ero = t.add("img.constant", {{"width", 8}, {"height", 8}}, "ero");
+    Node& eroOut = t.add("out.texture", {{"name", "Ero"}, {"role", "mask"}, {"srgb", false}}, "ero_out");
+    t.link(ero, eroOut, 0);
+    Node& grid = t.add("geo.grid", {}, "ring_geo");
+    Node& meshOut = t.add("out.mesh", {{"name", "Ring"}}, "ring_out");
+    t.link(grid, meshOut, 0);
+    Node& spr = t.add("fx.sprite", {{"start_frame", 2}, {"duration", 6}, {"columns", 2}, {"rows", 2}, {"blend", "additive"}}, "puff");
+    t.link(atlas, spr, 0);
+    Node& ring = t.add("fx.mesh", {{"duration", 10}, {"erosion_over_life", rampKeys({{0, 0}, {1, 1}})}, {"scale_over_life", rampKeys({{0, 0.2f}, {1, 1}})}},
+                       "ring");
+    t.link(grid, ring, 0);
+    t.link(ero, ring, 2);
+    Node& merge = t.add("fx.merge", {}, "all");
+    t.link(spr, merge, 0);
+    t.link(ring, merge, 0);
+    Node& out = t.add("out.effect", {{"name", "Puff"}, {"material_target", target}}, "fx_out");
+    t.link(merge, out, 0);
+    const std::string dir = freshDir(dirName);
+    ExportSink sink;
+    sink.directory = dir;
+    for (Node* n : {&atlasOut, &eroOut, &meshOut, &out}) t.eval.runExport(n->id, 0, sink);
+    StandaloneExport r;
+    r.files = sink.files;
+    for (const ExportedFile& f : sink.files)
+        if (f.kind == "effect") r.fx = json::parse(readText(f.path));
+    const json m = buildExportManifest(dir, t.graph.settings, sink.files);
+    for (const json& e : m["files"])
+        if (e["kind"] == "effect") r.meta = e["meta"];
+    return r;
+}
+
+const json& planNamed(const json& meta, const std::string& name) {
+    for (const json& P : meta["materials"])
+        if (P["name"] == name) return P;
+    FAIL("no plan " << name);
+    return meta;
+}
+
+int countParam(const json& plan, const char* name) {
+    int n = 0;
+    for (const json& node : plan["nodes"])
+        if (node["props"].value("parameter_name", std::string()) == name) ++n;
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("REQ-FX-035: out.effect material_target writes a curves texture per layer for the standalone materials") {
+    // particles (default): nothing new.
+    const StandaloneExport p = exportStandalone("particles", "standalone_particles");
+    for (const ExportedFile& f : p.files) CHECK(f.path.find("_Curves") == std::string::npos);
+    for (const json& L : p.fx["layers"]) CHECK(!L.contains("standalone"));
+    CHECK(p.fx["material_target"] == "particles");
+
+    const StandaloneExport s = exportStandalone("standalone", "standalone_only");
+    CHECK(s.fx["material_target"] == "standalone");
+    CHECK(s.meta["material_target"] == "standalone");
+    std::map<std::string, const ExportedFile*> curves;
+    for (const ExportedFile& f : s.files)
+        if (f.path.find("_Curves.exr") != std::string::npos) curves[fs::path(f.path).filename().string()] = &f;
+    REQUIRE(curves.size() == 2);
+    for (const json& L : s.fx["layers"]) {
+        const std::string asset = "T_FX_Puff_" + L["name"].get<std::string>() + "_Curves";
+        CAPTURE(asset);
+        REQUIRE(curves.count(asset + ".exr"));
+        const ExportedFile& f = *curves[asset + ".exr"];
+        CHECK(f.kind == "texture");
+        CHECK(f.meta["name"] == asset);
+        CHECK(f.meta["srgb"] == false);
+        CHECK(f.meta["compression"] == "hdr");
+        CHECK(f.meta["address"] == "clamp");
+        CHECK(f.meta["mipmaps"] == false);
+        CHECK(f.meta["role"] == "curves");
+        const json& st = L["standalone"];
+        CHECK(st["curves"]["asset"] == asset);
+        CHECK(st["curves"]["out_node"] == "fx_out");
+        const size_t n = L["curves"]["frames"].size();
+        CHECK(st["samples"] == n);
+        std::string err;
+        auto img = loadImageFile(f.path, false, &err);
+        REQUIRE_MESSAGE(img, err);
+        REQUIRE(img->width == (int)n);
+        REQUIRE(img->height == 2);
+        for (size_t i = 0; i < n; ++i) {
+            const json& pc = L["curves"]["particle_color"][i];
+            for (int k = 0; k < 4; ++k) CHECK(img->px((int)i, 0)[k] == doctest::Approx(pc[k].get<float>()).epsilon(2e-3));
+            CHECK(img->px((int)i, 1)[0] == doctest::Approx(L["curves"]["erosion_threshold"][i].get<float>()).epsilon(2e-3));
+            CHECK(img->px((int)i, 1)[1] == doctest::Approx(L["curves"]["frame"][i].get<float>()).epsilon(2e-3));
+        }
+        if (L["name"] == "ring") {
+            CHECK(st["scale"] == true); // scale_over_life 0.2 -> 1
+            CHECK(img->px(0, 1)[2] == doctest::Approx(L["curves"]["scale"][0].get<float>()).epsilon(2e-3));
+        }
+    }
+}
+
+TEST_CASE("REQ-FX-036: standalone material plans use no particle expressions") {
+    const StandaloneExport b = exportStandalone("both", "standalone_both");
+    const StandaloneExport p = exportStandalone("particles", "standalone_ref");
+    REQUIRE(b.meta["materials"].size() == 4);
+    REQUIRE(p.meta["materials"].size() == 2);
+    // both: each layer's particle plan (unchanged) is followed by its standalone plan.
+    CHECK(b.meta["materials"][0]["target"] == "particles");
+    CHECK(b.meta["materials"][1]["target"] == "standalone");
+    CHECK(b.meta["materials"][1]["name"] == b.meta["materials"][0]["name"].get<std::string>() + "_Standalone");
+    CHECK(b.meta["materials"][0]["nodes"] == p.meta["materials"][0]["nodes"]);
+    CHECK(b.meta["materials"][2]["nodes"] == p.meta["materials"][1]["nodes"]);
+
+    for (const json& plan : b.meta["materials"]) {
+        if (plan["target"] != "standalone") continue;
+        CAPTURE(plan["name"]);
+        for (const std::string& c : classes(plan)) {
+            CHECK(c.find("MaterialExpressionParticle") == std::string::npos);
+            CHECK(c != "MaterialExpressionDynamicParameter");
+        }
+        CHECK(classes(plan).count("MaterialExpressionTime"));
+        for (const char* prm : {"StartTime", "Loop", "EffectTime", "EffectDuration", "LayerStart", "LayerDuration", "CurvesTex"}) CHECK_MESSAGE(hasParam(plan, prm), prm);
+        CHECK(hasFeature(plan, "standalone"));
+        CHECK(plan["usage"].empty());
+        CHECK(!plan["material_props"].contains("used_with_niagara_sprites"));
+        CHECK(!plan["notes"].empty());
+        // Every link refers to existing nodes.
+        std::set<std::string> ids;
+        for (const json& n : plan["nodes"]) ids.insert(n["id"].get<std::string>());
+        for (const json& l : plan["links"]) {
+            CHECK(ids.count(l["from"].get<std::string>()));
+            CHECK(ids.count(l["to"].get<std::string>()));
+        }
+    }
+    // The flipbook sprite: cells from the material's clock, BaseTex sampled twice for frame blending.
+    const json& puff = planNamed(b.meta, "M_FX_Puff_puff_Standalone");
+    for (const char* c : {"MaterialExpressionFloor", "MaterialExpressionFrac", "MaterialExpressionRound", "MaterialExpressionAppendVector"})
+        CHECK_MESSAGE(classes(puff).count(c), c);
+    CHECK(countParam(puff, "BaseTex") == 2);
+    CHECK(hasFeature(puff, "subuv"));
+    CHECK(hasOutput(puff, "MP_EMISSIVE_COLOR"));
+    CHECK(puff["blend_mode"]["members"][0] == "BLEND_ADDITIVE");
+    // The ring: erosion threshold from the curves texture's R, scale over life as World Position Offset.
+    const json& ring = planNamed(b.meta, "M_FX_Puff_ring_Standalone");
+    std::set<std::string> curvesNodes;
+    for (const json& n : ring["nodes"])
+        if (n["props"].value("parameter_name", std::string()) == "CurvesTex") curvesNodes.insert(n["id"].get<std::string>());
+    CHECK(curvesNodes.size() == 2);
+    bool thresholdFromCurves = false, scaleFromCurves = false;
+    for (const json& l : ring["links"]) {
+        if (!curvesNodes.count(l["from"].get<std::string>())) continue;
+        if (l["out"] == "R") thresholdFromCurves = true;
+        if (l["out"] == "B") scaleFromCurves = true;
+    }
+    CHECK(thresholdFromCurves);
+    CHECK(scaleFromCurves);
+    CHECK(hasFeature(ring, "erosion"));
+    CHECK(hasFeature(ring, "scale_over_life"));
+    CHECK(hasOutput(ring, "MP_WORLD_POSITION_OFFSET"));
+    CHECK(classes(ring).count("MaterialExpressionObjectPositionWS"));
+    for (const json& n : ring["nodes"])
+        if (n["props"].value("parameter_name", std::string()) == "CurvesTex") CHECK(n["texture"]["asset"] == "T_FX_Puff_ring_Curves");
+
+    // standalone only: no particle plans.
+    const StandaloneExport s = exportStandalone("standalone", "standalone_plans");
+    REQUIRE(s.meta["materials"].size() == 2);
+    for (const json& plan : s.meta["materials"]) CHECK(plan["target"] == "standalone");
 }

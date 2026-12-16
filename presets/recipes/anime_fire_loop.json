@@ -1,0 +1,241 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Anime Fire Loop",
+    "category": "Flipbook",
+    "description": "Looping anime-style fire: vol.puffs in stream mode emits 22 hot puffs that rise, shrink into tongues and break off, repeating exactly every 24 frames; shading=toon turns the heat into flat red / orange / yellow / white bands with a dark-red outline. Exported as a seamless 6x4 SubUV atlas T_AnimeFire_SubUV6x4 (24 frames, 192x256 cells, supersample 2, marked as looping). Tweak puffs rise for flame height, radius/count for thickness, erode_start for how early tongues detach, emission_scale for more yellow, $SEED for another flame (keep duration = the frame count so it loops). In UE5 play it as a SubUV sprite in Niagara with Sub UV blending (frame interpolation) OFF so the cel steps and lines stay crisp, in a translucent material (or masked with opacity clip 0.5 for a pure cel look; alpha is already hard)."
+  },
+  "settings": {
+    "name": "AnimeFire",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 23,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "fire_render",
+  "nodes": [
+    {
+      "name": "puffs",
+      "type": "vol.puffs",
+      "comment": "stream: each puff lives 24 frames with evenly spread phases, so frame 24 equals frame 0 (exact loop).",
+      "params": {
+        "resolution": 64,
+        "size": [
+          1.6,
+          2.6,
+          1.6
+        ],
+        "center": [
+          0.0,
+          1.25,
+          0.0
+        ],
+        "mode": "stream",
+        "count": 22,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "duration": 24.0,
+        "origin": [
+          0.0,
+          0.3,
+          0.0
+        ],
+        "spread": [
+          0.25,
+          0.05,
+          0.25
+        ],
+        "radius": 0.2,
+        "radius_random": 0.3,
+        "start_scale": 0.5,
+        "grow_time": 0.25,
+        "end_scale": 0.12,
+        "expand": 0.08,
+        "rise": 1.5,
+        "blend": 0.1,
+        "billow": 0.1,
+        "billow_frequency": 1.2,
+        "billow_octaves": 1,
+        "erode_start": 0.45,
+        "erode_frequency": 1.5,
+        "edge_softness": 0.05,
+        "heat": 1.2,
+        "heat_depth": 0.22,
+        "heat_decay": 1.0
+      },
+      "id": 1,
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "inputs": {}
+    },
+    {
+      "name": "fire_render",
+      "type": "img.rendervolume",
+      "comment": "Toon render of the heat: emission bands 4 = red, orange, yellow, white-hot; the coolest parts use toon_ramp (deep red).",
+      "params": {
+        "width": 384,
+        "height": 512,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.25,
+          0.0
+        ],
+        "projection": "orthographic",
+        "ortho_height": 2.6,
+        "density_scale": 12.0,
+        "shadow_density": 0.3,
+        "light_dir": [
+          0.3,
+          -0.9,
+          -0.2
+        ],
+        "emission_scale": 4.0,
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.5,
+                0.04,
+                0.02,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.34,
+              "value": [
+                0.9,
+                0.12,
+                0.03,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.67,
+              "value": [
+                1.0,
+                0.45,
+                0.06,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.5,
+                1.2,
+                0.45,
+                1.0
+              ]
+            }
+          ]
+        },
+        "shading": "toon",
+        "toon_bands": 2,
+        "toon_smoothing": 4.0,
+        "toon_emission_bands": 4,
+        "opacity_mode": "hard",
+        "toon_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.35,
+                0.03,
+                0.02,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                0.6,
+                0.06,
+                0.03,
+                1.0
+              ]
+            }
+          ]
+        },
+        "line_color": [
+          0.12,
+          0.01,
+          0.01,
+          1.0
+        ],
+        "outline_width": 3.0,
+        "inner_line_width": 0.0
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puffs",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "puffs",
+            "output": "heat"
+          }
+        ]
+      },
+      "id": 2,
+      "pos": [
+        220.0,
+        0.0
+      ]
+    },
+    {
+      "name": "AnimeFire_out",
+      "type": "out.flipbook",
+      "params": {
+        "name": "AnimeFire",
+        "columns": 6,
+        "rows": 4,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop": true,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": false,
+        "address": "clamp",
+        "mipmaps": true,
+        "supersample": 2,
+        "edge_padding": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_render",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "24 cells = one loop of the stream (loop = true in the manifest).",
+      "id": 3,
+      "pos": [
+        440.0,
+        0.0
+      ]
+    }
+  ]
+}

@@ -45,4 +45,13 @@ float jitterOffset(int x, int y, uint32_t seed);
 // Value-noise fBm in [0, 1] (integer lattice hash, quintic fade, octaves 1..6).
 float detailNoise(Vec3 p, int octaves);
 
+// ---- toon shading (docs/spec/25-toon.md §3; defined in src/render/volume_toon.cpp)
+// The camera the ray march uses for these options (autoFrame applied).
+Camera volumeCamera(const Volume& density, const VolumeRenderOptions& o);
+// Ray distance of depth01 = 0 in the toon G-buffer: dot(bounds centre - camPos, camFwd) - diag / 2.
+float toonDepthRef(const Volume& density, Vec3 camPos, Vec3 camFwd);
+// Screen-space toon resolve of a ToonData G-buffer (`data`, rendered with the same options) into the
+// Beauty or Alpha output requested by `o`. Shared by the CPU and the GPU renderer.
+std::shared_ptr<Image> resolveToon(const Image& data, const Volume& density, const VolumeRenderOptions& o);
+
 } // namespace vfx::volq

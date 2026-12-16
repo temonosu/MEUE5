@@ -308,12 +308,13 @@ json Session::summarize(const DataPtr& data) {
         for (const SceneItem& it : sc.items) {
             json e;
             e["name"] = it.name;
-            e["kind"] = it.kind == SceneItemKind::Sprites ? "sprites" : "mesh";
+            e["kind"] = sceneItemKindName(it.kind);
             static const char* const blends[] = {"opaque", "alpha", "additive", "premultiplied"};
             e["blend"] = blends[(size_t)it.material.blend & 3];
             if (it.geometry) {
                 e["points"] = it.geometry->pointCount();
                 if (it.kind == SceneItemKind::Mesh) e["primitives"] = it.geometry->primCount();
+                if (it.kind == SceneItemKind::Ribbons) e["ribbons"] = it.geometry->primCount();
             }
             if (it.material.texture) e["texture"] = json::array({it.material.texture->width, it.material.texture->height});
             items.push_back(std::move(e));

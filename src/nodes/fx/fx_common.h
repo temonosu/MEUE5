@@ -123,6 +123,8 @@ inline std::vector<ParamDef> erosionParams() {
         P::Float("erosion_softness", 0.1).range(0, 0.5).hardRange(0, 1).tip("Width of the soft edge above the threshold (0 = hard cut)."),
         P::Color("edge_color", 0, 0, 0, 1).tip("HDR colour added in a band of edge_width above the threshold (burning edge; black = off)."),
         P::Float("edge_width", 0).range(0, 0.3).hardRange(0, 1).tip("Width of the glowing edge band in erosion-value units."),
+        P::Menu("edge_mode", {"soft", "hard"}, 0)
+            .tip("soft: the edge colour fades out across edge_width; hard: a solid band of edge_color (toon dissolve)."),
         P::Vec2("erosion_uv_scale", 1, 1).range(0.1, 8).tip("Tiling of the erosion texture."),
         P::Vec2("erosion_uv_scroll", 0, 0).range(-2, 2).tip("Erosion UV scroll speed in UV per second."),
     };
@@ -132,6 +134,7 @@ inline void applyErosion(const CookContext& ctx, SceneMaterial& m, float t, floa
     m.erosionSoftness = std::max(0.0f, ctx.f("erosion_softness"));
     m.edgeColor = ctx.v4("edge_color");
     m.edgeWidth = std::max(0.0f, ctx.f("edge_width"));
+    m.edgeHard = ctx.menuIs("edge_mode", "hard");
     m.erosionUvScale = ctx.v2("erosion_uv_scale");
     m.erosionUvScroll = ctx.v2("erosion_uv_scroll");
     m.erosionUvOffset = m.erosionUvScroll * age;

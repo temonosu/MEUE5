@@ -558,7 +558,8 @@ def create_effect_material(plan, dest, assets, flipbooks=None):
                                    (n.get("props") or {}).get("parameter_name", n["class"])))
             else:
                 try:
-                    expr.set_editor_property("texture", tex)  # PostEditChange sets the matching sampler type
+                    # 2D samplers use "texture"; Sparse Volume Texture samplers name it "sparse_volume_texture"
+                    expr.set_editor_property(n.get("texture_property") or "texture", tex)  # PostEditChange sets the matching sampler type
                 except Exception as e:
                     problems.append("texture on %s: %s" % (n["class"], e))
     for l in plan.get("links", []):
@@ -594,13 +595,32 @@ def create_effect_material(plan, dest, assets, flipbooks=None):
     return mat, problems
 
 
+def create_standalone_flipbook_material(plan, tex, dest, assets, meta, record):
+    """out.flipbook material_target standalone / both: the particle-free material from its plan
+    (played by the material's own clock; see the plan's notes)."""
+    assets[meta.get("name") or tex.get_name()] = tex
+    try:
+        mat, problems = create_effect_material(plan, dest, assets, {meta.get("name") or tex.get_name(): meta})
+        record["standalone_material"] = dest + "/" + mat.get_name()
+        record["standalone_problems"] = problems
+        record["standalone_notes"] = list(plan.get("notes", []))
+        log("standalone material %s%s" % (mat.get_name(), "" if not problems else ": %d problem(s)" % len(problems)))
+        for p in problems:
+            warn("  %s: %s" % (mat.get_name(), p))
+    except Exception as e:
+        record["standalone_material"] = ""
+        record["message"] = "standalone material %s failed: %s" % (plan.get("name"), e)
+        warn("standalone material for %s failed: %s" % (meta.get("name"), e))
+
+
 def import_effect(meta, dest, assets, record, flipbooks=None):
-    """out.effect: one material per layer, then print how to assemble the Niagara system."""
+    """out.effect: one material per layer, then print how to assemble the Niagara system.
+    Decal layers get a Deferred Decal material and their placement in record["decal_placements"]."""
     effect = meta.get("effect") or meta.get("name") or "effect"
     record["materials"] = []
     failed = 0
     for plan in meta.get("materials", []):
-        entry = {"name": plan.get("name", ""), "layer": plan.get("layer", ""), "status": "failed",
+        entry = {"name": plan.get("name", ""), "layer": plan.get("layer", ""), "target": plan.get("target", "particles"), "status": "failed",
                  "features": plan.get("features", []), "problems": [], "notes": list(plan.get("notes", []))}
         entry["notes"] += effect_flipbook_notes(plan, flipbooks or {})[1]
         record["materials"].append(entry)
@@ -617,6 +637,14 @@ def import_effect(meta, dest, assets, record, flipbooks=None):
             failed += 1
             entry["problems"] = [str(e)]
             error("material %s failed: %s" % (entry["name"], e))
+    decals = [L for L in meta.get("layers", []) if L.get("type") == "decal"]
+    if decals:
+        # Decal layers (docs/spec/24-decals.md §5.3): the materials only; placing them is manual.
+        record["decal_placements"] = [{"layer": L.get("name", ""), "material": (L.get("material") or {}).get("name", ""),
+                                       "decal": L.get("decal") or {}} for L in decals]
+        log("decal layers: place them by hand (Decal Actor or Niagara Decal Renderer, steps below); this script does not spawn actors")
+    if all(p.get("target") == "standalone" for p in meta.get("materials", [])) and meta.get("materials"):
+        log("standalone materials only: put them on planes / meshes in the level (no Niagara system needed); see each material's notes")
     log("Niagara is not created by this script (no editing API for Niagara systems in Python).")
     log("How to assemble NS_%s in Niagara (data: FX_%s.json):" % (effect, effect))
     for step in meta.get("niagara_steps", []):
@@ -628,6 +656,68 @@ def import_effect(meta, dest, assets, record, flipbooks=None):
         log("  - " + c)
     if failed:
         raise RuntimeError("%d of %d material(s) failed" % (failed, len(record["materials"])))
+
+
+)PY"
+    R"PY(# ----------------------------------------------------------------------------- sparse volumes (out.vdb)
+
+def vdb_import_mode():
+    """VFXTOOL_VDB_IMPORT = 1 (import), 0 (skip) or auto (default: skip on macOS, whose editor is built
+    without OpenVDB: SparseVolumeTexture.Build.cs sets OPENVDB_AVAILABLE=0 outside Windows and Linux)."""
+    mode = (os.environ.get("VFXTOOL_VDB_IMPORT") or "auto").strip().lower()
+    if mode in ("1", "true", "yes", "on"):
+        return True, ""
+    if mode in ("0", "false", "no", "off"):
+        return False, ("skipped by VFXTOOL_VDB_IMPORT=0; import the .vdb files in an editor on Windows or Linux "
+                       "(the macOS editor has no OpenVDB importer)")
+    if sys.platform == "darwin":
+        return False, ("Unreal Editor on macOS cannot import OpenVDB (.vdb) files; import this folder in a Windows or "
+                       "Linux editor (or copy the imported asset), then assign it to the SparseVolumeTexture parameter")
+    return True, ""
+
+
+def import_sparse_volume(path, dest, meta, record, assets):
+    """out.vdb: import the first file of the sequence (UE finds the other numbered files next to it and builds an
+    Animated Sparse Volume Texture), build the volume material from its plan and log how to place a
+    Heterogeneous Volume actor. Returns (asset or None, skip reason or None)."""
+    name = meta.get("name") or os.path.splitext(os.path.basename(path))[0]
+    record["steps"] = list(meta.get("heterogeneous_volume_steps", []))
+    svt, skip = None, None
+    do_import, why = vdb_import_mode()
+    if not do_import:
+        skip = why
+        warn("%s not imported: %s" % (name, why))
+    else:
+        factory_cls = getattr(unreal, "SparseVolumeTextureFactory", None)
+        # destination_name keeps the asset name stable: without it the factory names a re-import <name>_0000
+        svt = import_file(path, dest, name, factory_cls() if factory_cls is not None else None)[0]
+        save_asset(svt)
+        assets[name] = svt
+        want = int(meta.get("frames") or 1)
+        try:
+            got = int(svt.get_num_frames())
+        except Exception:
+            got = want
+        if got != want:
+            note = "%s has %d frame(s) but %d were exported: remove other .vdb files next to %s" % (name, got, want, path)
+            record.setdefault("notes", []).append(note)
+            warn(note)
+    plan = meta.get("material")
+    if plan:
+        try:
+            mat, problems = create_effect_material(plan, dest, assets)
+            record["material"] = dest + "/" + mat.get_name()
+            record["material_problems"] = problems
+            for p in problems:
+                warn("  %s: %s" % (mat.get_name(), p))
+        except Exception as e:
+            record["material"] = ""
+            record["message"] = "material %s failed: %s" % (plan.get("name"), e)
+            warn("volume material for %s failed: %s" % (name, e))
+    log("How to show %s in a level (Heterogeneous Volume):" % name)
+    for step in record["steps"]:
+        log("  " + step)
+    return svt, skip
 
 
 )PY"
@@ -672,7 +762,7 @@ def run_import(result):
     textures = {}
     assets = {}  # imported assets by name (T_..., SM_...), for the effect materials
     flipbooks = {}  # flipbook meta by texture name, for the effect materials (emissive_scale, premultiplied)
-    order = {"texture": 0, "flipbook": 0, "mesh": 1, "vector_field": 2, "point_cache": 3, "vat": 4, "data": 5, "effect": 6}
+    order = {"texture": 0, "flipbook": 0, "mesh": 1, "vector_field": 2, "sparse_volume": 2, "point_cache": 3, "vat": 4, "data": 5, "effect": 6}
     for entry in sorted(files, key=lambda e: (order.get(e.get("kind"), 9), e.get("path", ""))):
         rel = entry.get("path", "")
         kind = entry.get("kind", "data")
@@ -702,14 +792,19 @@ def run_import(result):
                     log("no material created for %s (not a colour flipbook: srgb=%s, role=%s)"
                         % (rel, bool(meta.get("srgb", True)), meta.get("role", "color")))
                 elif kind == "flipbook":
-                    try:
-                        mat, settings = create_flipbook_material(textures[rel], dest, meta)
-                        record["material"] = dest + "/" + mat.get_name()
-                        record["material_settings"] = settings
-                    except Exception as e:
-                        record["material"] = ""
-                        record["message"] = "material %s failed: %s" % (flipbook_material_name(meta), e)
-                        warn("material for %s failed: %s" % (rel, e))
+                    target = meta.get("material_target") or "particles"
+                    if target in ("particles", "both"):
+                        try:
+                            mat, settings = create_flipbook_material(textures[rel], dest, meta)
+                            record["material"] = dest + "/" + mat.get_name()
+                            record["material_settings"] = settings
+                        except Exception as e:
+                            record["material"] = ""
+                            record["message"] = "material %s failed: %s" % (flipbook_material_name(meta), e)
+                            warn("material for %s failed: %s" % (rel, e))
+                    plan = meta.get("standalone_material")
+                    if plan:
+                        create_standalone_flipbook_material(plan, textures[rel], dest, assets, meta, record)
             elif kind == "mesh":
                 asset = import_mesh(path, dest, meta)
             elif kind == "vector_field":
@@ -718,6 +813,8 @@ def run_import(result):
                 asset = import_point_cache(path, dest, meta)
                 if asset is None:
                     skip_reason = "Houdini Niagara plugin not enabled"
+            elif kind == "sparse_volume":
+                asset, skip_reason = import_sparse_volume(path, dest, meta, record, assets)
             elif kind == "effect":
                 import_effect(meta, dest, assets, record, flipbooks)
             elif kind == "vat":
@@ -856,6 +953,45 @@ json textureRef(const json& ref) {
     return r;
 }
 
+// Erosion mask of `e` (the material's "erosion" object) on the sample `s`.R against the threshold node `th`:
+// SmoothStep(th, th + ErosionSoftness, R), or Step(Y = th, X = R) when softness is 0, which is the preview's
+// e >= th (docs/spec/25-toon.md REQ-TOON-041; SmoothStep(th, th) would divide by zero in HLSL).
+std::string erosionMaskNode(MaterialPlan& p, const json& e, const std::string& s, const std::string& th, json& features) {
+    const float softness = jf(e, "softness", 0.1f);
+    if (softness == 0.0f) {
+        const std::string st = p.node("MaterialExpressionStep", json::object(), -700, 1400);
+        p.link(th, "", st, "Y");
+        p.link(s, "R", st, "X");
+        features.push_back("erosion_hard");
+        return st;
+    }
+    const std::string soft = p.scalar("ErosionSoftness", softness, -1000, 1750);
+    const std::string thMax = p.binary("MaterialExpressionAdd", th, "", soft, "", -850, 1700);
+    const std::string ss = p.node("MaterialExpressionSmoothStep", json::object(), -700, 1400);
+    p.link(th, "", ss, "Min");
+    p.link(thMax, "", ss, "Max");
+    p.link(s, "R", ss, "Value");
+    return ss;
+}
+
+// Edge band (before gating) for edge width node `width`: soft = 1 - saturate((R - th) / EdgeWidth); hard
+// (edge_mode "hard", toon dissolve) = 1 - Step(Y = th + EdgeWidth, X = R), a solid band R < th + EdgeWidth.
+std::string erosionBandNode(MaterialPlan& p, const json& e, const std::string& s, const std::string& th, const std::string& width,
+                            json& features) {
+    if (e.is_object() && e.value("edge_mode", std::string()) == "hard") {
+        const std::string top = p.binary("MaterialExpressionAdd", th, "", width, "", -550, 1500);
+        const std::string st = p.node("MaterialExpressionStep", json::object(), -400, 1500);
+        p.link(top, "", st, "Y");
+        p.link(s, "R", st, "X");
+        features.push_back("erosion_edge_hard");
+        return p.unary("MaterialExpressionOneMinus", st, "", -100, 1500);
+    }
+    const std::string diff = p.binary("MaterialExpressionSubtract", s, "R", th, "", -550, 1500);
+    const std::string q = p.binary("MaterialExpressionDivide", diff, "", width, "", -400, 1500);
+    const std::string sat = p.unary("MaterialExpressionSaturate", q, "", -250, 1500);
+    return p.unary("MaterialExpressionOneMinus", sat, "", -100, 1500);
+}
+
 // UV chain: TextureCoordinate (tiling) [+ UVOffset (static offset)] -> Panner (scroll) [+ distortion].
 // Returns {node, output}.
 std::pair<std::string, std::string> uvChain(MaterialPlan& p, const json& scale, const json& scroll, int y,
@@ -887,11 +1023,136 @@ std::pair<std::string, std::string> uvChain(MaterialPlan& p, const json& scale, 
 // Exported textures by asset name (meta.name), for what the effect plans need to know about them.
 using TextureMetaMap = std::map<std::string, json>;
 
-json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) {
+// Particle-free ("standalone") materials (docs/spec/19-effect-preview.md §5.4): the playback position comes
+// from the material's own clock (Time - StartTime, Loop, EffectTime override) instead of the Niagara particle,
+// so the material works on a static mesh or a plane. Effect layers read their over-life curves (particle
+// colour, erosion threshold, flipbook frame, scale) from a small curves texture written by out.effect.
+struct StandaloneSpec {
+    json curves;              // texture ref of the curves texture (out.effect layers); null for out.flipbook
+    int samples = 1;          // width of the curves texture
+    float effectDuration = 1, layerStart = 0, layerDuration = 1;
+    int frames = 0;           // out.flipbook: frame = life x frames (no curves texture)
+    int cells = 0;            // cells the frame index wraps at (0 = columns x rows)
+    bool scale = false;       // World Position Offset from the scale curve (row 1 B)
+};
+
+struct Timeline {
+    std::string life, visible, lut0, lut1; // lut0 = particle colour RGBA, lut1 = (erosion threshold, frame, scale, 1)
+    std::pair<std::string, std::string> frame;
+};
+
+Timeline standaloneTimeline(MaterialPlan& p, const StandaloneSpec& sa) {
+    const int x = -3400, y = -900;
+    Timeline t;
+    const std::string time = p.node("MaterialExpressionTime", json::object(), x, y);
+    const std::string start = p.scalar("StartTime", 0.0f, x, y + 120);
+    const std::string rel = p.binary("MaterialExpressionSubtract", time, "", start, "", x + 160, y);
+    const std::string dur = p.scalar("EffectDuration", std::max(1e-3f, sa.effectDuration), x, y + 240);
+    const std::string norm = p.binary("MaterialExpressionDivide", rel, "", dur, "", x + 320, y);
+    const std::string frac = p.unary("MaterialExpressionFrac", norm, "", x + 480, y);
+    const std::string looped = p.binary("MaterialExpressionMultiply", frac, "", dur, "", x + 640, y);
+    const std::string loop = p.scalar("Loop", 1.0f, x, y + 360);
+    const std::string autoT = p.node("MaterialExpressionLinearInterpolate", json::object(), x + 800, y);
+    p.link(rel, "", autoT, "A");
+    p.link(looped, "", autoT, "B");
+    p.link(loop, "", autoT, "Alpha");
+    // EffectTime >= 0 replaces the clock (Sequencer / Blueprint scrubbing).
+    const std::string ovr = p.scalar("EffectTime", -1.0f, x, y + 480);
+    const std::string useOvr = p.node("MaterialExpressionStep", {{"const_y", 0.0f}}, x + 640, y + 480);
+    p.link(ovr, "", useOvr, "X");
+    const std::string te = p.node("MaterialExpressionLinearInterpolate", json::object(), x + 960, y);
+    p.link(autoT, "", te, "A");
+    p.link(ovr, "", te, "B");
+    p.link(useOvr, "", te, "Alpha");
+    const std::string ls = p.scalar("LayerStart", sa.layerStart, x + 960, y + 120);
+    const std::string tl = p.binary("MaterialExpressionSubtract", te, "", ls, "", x + 1120, y);
+    const std::string ld = p.scalar("LayerDuration", std::max(1e-3f, sa.layerDuration), x + 1120, y + 120);
+    const std::string life = p.binary("MaterialExpressionDivide", tl, "", ld, "", x + 1280, y);
+    // Visible while 0 <= life <= 1.
+    const std::string in0 = p.node("MaterialExpressionStep", {{"const_y", 0.0f}}, x + 1440, y + 120);
+    p.link(life, "", in0, "X");
+    const std::string rest = p.unary("MaterialExpressionOneMinus", life, "", x + 1440, y + 240);
+    const std::string in1 = p.node("MaterialExpressionStep", {{"const_y", 0.0f}}, x + 1600, y + 240);
+    p.link(rest, "", in1, "X");
+    t.visible = p.binary("MaterialExpressionMultiply", in0, "", in1, "", x + 1760, y + 120);
+    t.life = p.unary("MaterialExpressionSaturate", life, "", x + 1440, y);
+    if (!sa.curves.is_null()) {
+        // Texel centres: u = life x (w - 1) / w + 0.5 / w; row 0 at v = 0.25, row 1 at v = 0.75.
+        const float w = (float)std::max(1, sa.samples);
+        const std::string u0 = p.binaryConst("MaterialExpressionMultiply", t.life, "", (w - 1.0f) / w, x + 1600, y);
+        const std::string u = p.binaryConst("MaterialExpressionAdd", u0, "", 0.5f / w, x + 1760, y);
+        auto row = [&](float v, int yy) {
+            const std::string c = p.node("MaterialExpressionConstant", {{"r", v}}, x + 1760, yy + 100);
+            const std::string uv = p.node("MaterialExpressionAppendVector", json::object(), x + 1920, yy);
+            p.link(u, "", uv, "A");
+            p.link(c, "", uv, "B");
+            const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "CurvesTex"}}, x + 2080, yy);
+            p.texture(s, sa.curves);
+            p.link(uv, "", s, "UVs");
+            return s;
+        };
+        t.lut0 = row(0.25f, y - 300);
+        t.lut1 = row(0.75f, y + 600);
+        t.frame = {t.lut1, "G"};
+    } else if (sa.frames > 0) {
+        const float n = (float)sa.frames;
+        const std::string f = p.binaryConst("MaterialExpressionMultiply", t.life, "", n, x + 1600, y);
+        const std::string last = p.node("MaterialExpressionMin", {{"const_b", n - 1.0f}}, x + 1760, y + 120);
+        p.link(f, "", last, "A");
+        const std::string fr = p.node("MaterialExpressionLinearInterpolate", json::object(), x + 1920, y);
+        p.link(last, "", fr, "A"); // one-shot: hold the last cell
+        p.link(f, "", fr, "B");    // looping: life 1 wraps to cell 0
+        p.link(loop, "", fr, "Alpha");
+        t.frame = {fr, ""};
+    }
+    return t;
+}
+
+// Atlas UVs of the two cells a flipbook frame blends (same rule as the preview, docs/spec/19 §4.3:
+// i0 = floor(f) mod n, i1 = i0 + 1 mod n, blend = frac(f)), optionally offset by the distortion in cell UV.
+struct CellUvs {
+    std::pair<std::string, std::string> a, b, blend;
+};
+CellUvs standaloneCells(MaterialPlan& p, const std::pair<std::string, std::string>& frame, int cols, int rows, int n,
+                        const std::pair<std::string, std::string>& dist, int y) {
+    const int x = -2600;
+    const float nf = (float)std::max(1, n);
+    const std::string f0 = p.unary("MaterialExpressionFloor", frame.first, frame.second, x, y);
+    CellUvs c;
+    c.blend = {p.unary("MaterialExpressionFrac", frame.first, frame.second, x, y + 100), ""};
+    std::string local = p.node("MaterialExpressionTextureCoordinate", {{"coordinate_index", 0}}, x, y + 200);
+    if (!dist.first.empty()) local = p.binary("MaterialExpressionAdd", local, "", dist.first, dist.second, x + 150, y + 200);
+    const std::string grid = p.node("MaterialExpressionConstant2Vector", {{"r", (float)cols}, {"g", (float)rows}}, x, y + 300);
+    auto cell = [&](bool next, int yy) {
+        std::string g = next ? p.binaryConst("MaterialExpressionAdd", f0, "", 1.0f, x + 150, yy) : f0;
+        const std::string d = p.binaryConst("MaterialExpressionDivide", g, "", nf, x + 300, yy);
+        const std::string fr = p.unary("MaterialExpressionFrac", d, "", x + 450, yy);
+        const std::string m = p.binaryConst("MaterialExpressionMultiply", fr, "", nf, x + 600, yy);
+        const std::string i = p.unary("MaterialExpressionRound", m, "", x + 750, yy);
+        const std::string cd = p.binaryConst("MaterialExpressionDivide", i, "", (float)cols, x + 900, yy);
+        const std::string cf = p.unary("MaterialExpressionFrac", cd, "", x + 1050, yy);
+        const std::string cm = p.binaryConst("MaterialExpressionMultiply", cf, "", (float)cols, x + 1200, yy);
+        const std::string col = p.unary("MaterialExpressionRound", cm, "", x + 1350, yy);
+        const std::string ih = p.binaryConst("MaterialExpressionAdd", i, "", 0.5f, x + 900, yy + 80);
+        const std::string rd = p.binaryConst("MaterialExpressionDivide", ih, "", (float)cols, x + 1050, yy + 80);
+        const std::string row = p.unary("MaterialExpressionFloor", rd, "", x + 1200, yy + 80);
+        const std::string cr = p.node("MaterialExpressionAppendVector", json::object(), x + 1500, yy);
+        p.link(col, "", cr, "A");
+        p.link(row, "", cr, "B");
+        const std::string sum = p.binary("MaterialExpressionAdd", local, "", cr, "", x + 1650, yy);
+        return std::make_pair(p.binary("MaterialExpressionDivide", sum, "", grid, "", x + 1800, yy), std::string());
+    };
+    c.a = cell(false, y + 400);
+    c.b = cell(true, y + 600);
+    return c;
+}
+
+json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, const StandaloneSpec* sa = nullptr) {
     const json mat = jv(layer, "material", json::object());
     const json tex = jv(layer, "textures", json::object());
     const std::string type = layer.value("type", std::string("sprite"));
     const bool meshLike = layer.value("kind", std::string("sprites")) == "mesh";
+    const bool ribbon = layer.value("kind", std::string()) == "ribbons"; // fx.ribbon / fx.beam (docs/spec/23-ribbons.md §5)
     const std::string blend = mat.value("blend", std::string("alpha"));
     const bool lit = mat.value("lit", false);
     json features = json::array();
@@ -899,7 +1160,8 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
     MaterialPlan p;
 
     json plan = json::object();
-    plan["name"] = mat.value("name", std::string("M_FX_Layer"));
+    plan["name"] = mat.value("name", std::string("M_FX_Layer")) + (sa ? "_Standalone" : "");
+    plan["target"] = sa ? "standalone" : "particles";
     plan["layer"] = layer.value("name", std::string());
     plan["blend_mode"] = blend == "additive"        ? enumRef("BlendMode", {"BLEND_ADDITIVE"})
                          : blend == "premultiplied" ? enumRef("BlendMode", {"BLEND_ALPHA_COMPOSITE", "BLEND_ALPHACOMPOSITE"})
@@ -911,14 +1173,24 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
     if (blend == "opaque") mprops["opacity_mask_clip_value"] = 0.5f;
     if (lit && blend != "opaque") mprops["translucency_lighting_mode"] = enumRef("TranslucencyLightingMode", {"TLM_SURFACE"});
     json usage = json::array();
-    if (meshLike) {
+    if (sa) {
+        // A plain surface material: no particle usage flags, nothing that needs a particle.
+    } else if (meshLike) {
         usage.push_back("used_with_niagara_mesh_particles");
         usage.push_back("used_with_mesh_particles");
+    } else if (ribbon) {
+        usage.push_back("used_with_niagara_ribbons");
+        usage.push_back("used_with_beam_trails");
     } else {
         usage.push_back("used_with_niagara_sprites");
         usage.push_back("used_with_particle_sprites");
     }
     for (const json& u : usage) mprops[u.get<std::string>()] = true;
+    Timeline tl;
+    if (sa) {
+        tl = standaloneTimeline(p, *sa);
+        features.push_back("standalone");
+    }
 
     // ---- distortion (shared by base and erosion UVs)
     std::pair<std::string, std::string> dist;
@@ -940,19 +1212,56 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
 
     // ---- base colour / alpha
     std::string colN, colO, alphaN, alphaO;
+    std::map<std::string, std::string> alphaSplit; // standalone blended samples: colour mask node -> its alpha mask node
     const bool hasTex = tex.contains("color");
     const int cols = mat.contains("subuv") ? mat["subuv"].value("columns", 1) : 1;
     const int rows = mat.contains("subuv") ? mat["subuv"].value("rows", 1) : 1;
     const bool flip = hasTex && cols * rows > 1;
     const bool hasMv = flip && mat.value("motion_vectors", false) && tex.contains("motion_vectors");
     const bool sixWay = mat.value("six_way", false) && tex.contains("sixway_positive") && tex.contains("sixway_negative");
+    const int cellCount = sa && sa->cells > 0 ? sa->cells : cols * rows;
+    // Standalone flipbook sample: cell A (and B, cross-faded by the frame's fraction when blending).
+    // Returns the node; *rgbOut / *aOut receive the output names of its colour and alpha.
+    auto flipSample = [&](const CellUvs& cu, const char* param, const json& ref, bool blend, int x, int y, std::string* rgbOut, std::string* aOut) {
+        const std::string a = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", param}}, x, y);
+        p.texture(a, textureRef(ref));
+        p.link(cu.a.first, cu.a.second, a, "UVs");
+        if (!blend) {
+            if (rgbOut) *rgbOut = "RGB";
+            if (aOut) *aOut = "A";
+            return a;
+        }
+        const std::string b = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", param}}, x, y + 150);
+        p.texture(b, textureRef(ref));
+        p.link(cu.b.first, cu.b.second, b, "UVs");
+        const std::string l = p.node("MaterialExpressionLinearInterpolate", json::object(), x + 200, y);
+        p.link(a, "RGBA", l, "A");
+        p.link(b, "RGBA", l, "B");
+        p.link(cu.blend.first, cu.blend.second, l, "Alpha");
+        // Callers that need colour and alpha separately mask the RGBA result.
+        const std::string rgb = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", true}, {"b", true}, {"a", false}}, x + 350, y);
+        p.link(l, "", rgb, "");
+        const std::string al = p.node("MaterialExpressionComponentMask", {{"r", false}, {"g", false}, {"b", false}, {"a", true}}, x + 350, y + 100);
+        p.link(l, "", al, "");
+        if (rgbOut) *rgbOut = "";
+        if (aOut) *aOut = "";
+        alphaSplit[rgb] = al;
+        return rgb;
+    };
     if (sixWay) {
         // Approximation (UE has no stock six-way material): lit translucent, colour from the lightmaps' average.
-        const std::string P = p.node("MaterialExpressionParticleSubUV", {{"blend", true}}, -1200, 0);
-        p.texture(P, textureRef(tex["sixway_positive"]));
-        const std::string N = p.node("MaterialExpressionParticleSubUV", {{"blend", true}}, -1200, 300);
-        p.texture(N, textureRef(tex["sixway_negative"]));
-        const std::string sum = p.binary("MaterialExpressionAdd", P, "RGB", N, "RGB", -1000, 100);
+        std::string P, N, PRgb = "RGB", NRgb = "RGB", PA = "A";
+        if (sa) {
+            const auto cu = standaloneCells(p, tl.frame, cols, rows, cellCount, dist, 2600);
+            P = flipSample(cu, "SixWayPositive", tex["sixway_positive"], true, -1300, 0, &PRgb, &PA);
+            N = flipSample(cu, "SixWayNegative", tex["sixway_negative"], true, -1300, 300, &NRgb, nullptr);
+        } else {
+            P = p.node("MaterialExpressionParticleSubUV", {{"blend", true}}, -1200, 0);
+            p.texture(P, textureRef(tex["sixway_positive"]));
+            N = p.node("MaterialExpressionParticleSubUV", {{"blend", true}}, -1200, 300);
+            p.texture(N, textureRef(tex["sixway_negative"]));
+        }
+        const std::string sum = p.binary("MaterialExpressionAdd", P, PRgb, N, NRgb, -1000, 100);
         const std::string rg = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", true}, {"b", false}, {"a", false}}, -850, 100);
         p.link(sum, "", rg, "");
         const std::string one = p.node("MaterialExpressionConstant2Vector", {{"r", 0.25f}, {"g", 0.25f}}, -850, 200);
@@ -960,15 +1269,27 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         p.link(rg, "", dot, "A");
         p.link(one, "", dot, "B");
         colN = dot;
-        alphaN = P;
-        alphaO = "A";
+        alphaN = alphaSplit.count(P) ? alphaSplit[P] : P;
+        alphaO = PA;
         plan["shading_model"] = enumRef("MaterialShadingModel", {"MSM_DEFAULT_LIT"});
         mprops["translucency_lighting_mode"] = enumRef("TranslucencyLightingMode", {"TLM_SURFACE"});
         notes.push_back("six-way lighting is approximated (average of the lightmaps as a lit translucent colour); build a proper six-way material for final quality");
         features.push_back("six_way");
     } else if (hasMv) {
-        // Motion-vector frame blending: ParticleSubUVProperties gives both cells' UVs and the blend factor.
-        const std::string props = p.node("MaterialExpressionParticleSubUVProperties", json::object(), -1800, 0);
+        // Motion-vector frame blending: ParticleSubUVProperties (standalone: the material's own clock) gives
+        // both cells' UVs and the blend factor.
+        std::pair<std::string, std::string> tcA, tcB, bl;
+        if (sa) {
+            const CellUvs cu = standaloneCells(p, tl.frame, cols, rows, cellCount, dist, 2600);
+            tcA = cu.a;
+            tcB = cu.b;
+            bl = cu.blend;
+        } else {
+            const std::string props = p.node("MaterialExpressionParticleSubUVProperties", json::object(), -1800, 0);
+            tcA = {props, "TextureCoordinate0"};
+            tcB = {props, "TextureCoordinate1"};
+            bl = {props, "Blend"};
+        }
         // The atlas decodes with the strength out.flipbook encoded it with (mv_max_displacement or the auto value).
         float mvs = jf(mat, "mv_strength", 0.05f);
         const auto mvTex = textures.find(tex["motion_vectors"].value("asset", std::string()));
@@ -987,34 +1308,34 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         const std::string grid = p.node("MaterialExpressionConstant2Vector", {{"r", 1.0f / (float)cols}, {"g", 1.0f / (float)rows}}, -1800, 400);
         const std::string scale2 = p.binaryConst("MaterialExpressionMultiply", strength, "", 2.0f, -1650, 300);
         const std::string scaleUv = p.binary("MaterialExpressionMultiply", scale2, "", grid, "", -1500, 350);
-        auto warp = [&](const char* tc, bool forward, int y) {
+        auto warp = [&](const std::pair<std::string, std::string>& tc, bool forward, int y) {
             const std::string mvS = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "MotionVectorTex"}}, -1500, y);
             p.texture(mvS, textureRef(tex["motion_vectors"]));
-            p.link(props, tc, mvS, "UVs");
+            p.link(tc.first, tc.second, mvS, "UVs");
             const std::string rg = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", true}, {"b", false}, {"a", false}}, -1300, y);
             p.link(mvS, "RGB", rg, "");
             const std::string centred = p.binaryConst("MaterialExpressionSubtract", rg, "", 0.5f, -1150, y);
             const std::string disp = p.binary("MaterialExpressionMultiply", centred, "", scaleUv, "", -1000, y);
-            std::string w = props;
-            std::string wo = "Blend";
+            std::string w = bl.first;
+            std::string wo = bl.second;
             if (forward) {
                 // B is pulled back by (1 - t)
-                w = p.unary("MaterialExpressionOneMinus", props, "Blend", -1000, y + 100);
+                w = p.unary("MaterialExpressionOneMinus", bl.first, bl.second, -1000, y + 100);
                 wo = "";
             }
             const std::string amount = p.binary("MaterialExpressionMultiply", disp, "", w, wo, -850, y);
-            const std::string uv = p.binary(forward ? "MaterialExpressionAdd" : "MaterialExpressionSubtract", props, tc, amount, "", -700, y);
+            const std::string uv = p.binary(forward ? "MaterialExpressionAdd" : "MaterialExpressionSubtract", tc.first, tc.second, amount, "", -700, y);
             const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -550, y);
             p.texture(s, textureRef(tex["color"]));
             p.link(uv, "", s, "UVs");
             return s;
         };
-        const std::string a = warp("TextureCoordinate0", false, -200);
-        const std::string b = warp("TextureCoordinate1", true, 150);
+        const std::string a = warp(tcA, false, -200);
+        const std::string b = warp(tcB, true, 150);
         const std::string lerp = p.node("MaterialExpressionLinearInterpolate", json::object(), -350, 0);
         p.link(a, "RGBA", lerp, "A");
         p.link(b, "RGBA", lerp, "B");
-        p.link(props, "Blend", lerp, "Alpha");
+        p.link(bl.first, bl.second, lerp, "Alpha");
         colN = lerp;
         const std::string am = p.node("MaterialExpressionComponentMask", {{"r", false}, {"g", false}, {"b", false}, {"a", true}}, -200, 120);
         p.link(lerp, "", am, "");
@@ -1024,7 +1345,12 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         alphaN = am;
         features.push_back("subuv");
         features.push_back("motion_vectors");
-        if (!dist.first.empty()) notes.push_back("distortion is not applied to a motion-vector flipbook (ParticleSubUVProperties UVs)");
+        if (!dist.first.empty() && !sa) notes.push_back("distortion is not applied to a motion-vector flipbook (ParticleSubUVProperties UVs)");
+    } else if (flip && sa) {
+        const CellUvs cu = standaloneCells(p, tl.frame, cols, rows, cellCount, dist, 2600);
+        colN = flipSample(cu, "BaseTex", tex["color"], jv(mat["subuv"], "frame_blend", true).get<bool>(), -1000, 0, &colO, &alphaO);
+        alphaN = alphaSplit.count(colN) ? alphaSplit[colN] : colN;
+        features.push_back("subuv");
     } else if (flip) {
         const std::string s = p.node("MaterialExpressionParticleSubUV", {{"blend", jv(mat["subuv"], "frame_blend", true)}}, -600, 0);
         p.texture(s, textureRef(tex["color"]));
@@ -1048,6 +1374,18 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         if (sc.is_array() && sc.size() >= 2 && (sc[0].get<float>() != 0 || sc[1].get<float>() != 0)) features.push_back("uv_scroll");
         const json uo = jv(mat, "uv_offset", json());
         if (uo.is_array() && uo.size() >= 2 && (uo[0].get<float>() != 0 || uo[1].get<float>() != 0)) features.push_back("uv_offset");
+    } else if (ribbon) {
+        // Soft band across the ribbon: 1 - smoothstep(0.5, 1, 2 |v - 0.5|)
+        const std::string tc = p.node("MaterialExpressionTextureCoordinate", {{"coordinate_index", 0}}, -1350, 0);
+        const std::string g = p.node("MaterialExpressionComponentMask", {{"r", false}, {"g", true}, {"b", false}, {"a", false}}, -1200, 0);
+        p.link(tc, "", g, "");
+        const std::string c = p.binaryConst("MaterialExpressionSubtract", g, "", 0.5f, -1050, 0);
+        const std::string ab = p.unary("MaterialExpressionAbs", c, "", -950, 0);
+        const std::string d2 = p.binaryConst("MaterialExpressionMultiply", ab, "", 2.0f, -850, 0);
+        const std::string ss = p.node("MaterialExpressionSmoothStep", {{"const_min", 0.5f}, {"const_max", 1.0f}}, -750, 0);
+        p.link(d2, "", ss, "Value");
+        alphaN = p.unary("MaterialExpressionOneMinus", ss, "", -600, 0);
+        features.push_back("soft_band");
     } else if (!meshLike) {
         // Soft disc: 1 - smoothstep(0.5, 1, 2 |uv - 0.5|)
         const std::string tc = p.node("MaterialExpressionTextureCoordinate", {{"coordinate_index", 0}}, -1200, 0);
@@ -1063,15 +1401,24 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
     // ---- tint, particle / vertex colour, emissive
     // Tint and Emissive default to 1: the layer's tint and emissive reach Unreal once, through the Niagara
     // particle colour (curves.particle_color, niagara_steps); the parameters are for per-instance tweaks.
+    // Standalone: the over-life colour comes from the curves texture (row 0), and the layer is hidden
+    // outside its time span (visible = 0 also blacks out additive colour).
     const std::string tint = p.vector("Tint", json::array({1, 1, 1, 1}), -600, 500);
-    const std::string pcol = p.node("MaterialExpressionParticleColor", json::object(), -600, 650);
+    const std::string pcol = !sa ? p.node("MaterialExpressionParticleColor", json::object(), -600, 650) : tl.lut0;
     std::string color = colN.empty() ? tint : p.binary("MaterialExpressionMultiply", colN, colO, tint, "RGB", -400, 0);
     std::string colorOut = colN.empty() ? "RGB" : "";
-    color = p.binary("MaterialExpressionMultiply", color, colorOut, pcol, "RGB", -250, 0);
     std::string alpha = alphaN.empty() ? tint : p.binary("MaterialExpressionMultiply", alphaN, alphaO, tint, "A", -400, 300);
     std::string alphaOut = alphaN.empty() ? "A" : "";
-    alpha = p.binary("MaterialExpressionMultiply", alpha, alphaOut, pcol, "A", -250, 300);
-    if (meshLike && mat.value("use_vertex_color", true)) {
+    if (sa) {
+        color = p.binary("MaterialExpressionMultiply", color, colorOut, tl.visible, "", -320, 0);
+        alpha = p.binary("MaterialExpressionMultiply", alpha, alphaOut, tl.visible, "", -320, 300);
+        colorOut = alphaOut = "";
+    }
+    if (!pcol.empty()) {
+        color = p.binary("MaterialExpressionMultiply", color, colorOut, pcol, "RGB", -250, 0);
+        alpha = p.binary("MaterialExpressionMultiply", alpha, alphaOut, pcol, "A", -250, 300);
+    }
+    if ((meshLike || (ribbon && sa)) && mat.value("use_vertex_color", true)) {
         const std::string vc = p.node("MaterialExpressionVertexColor", json::object(), -400, 750);
         color = p.binary("MaterialExpressionMultiply", color, "", vc, "", -150, 0);
         alpha = p.binary("MaterialExpressionMultiply", alpha, "", vc, "A", -150, 300);
@@ -1086,16 +1433,15 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1300);
         p.texture(s, textureRef(tex["erosion"]));
         p.link(uv.first, uv.second, s, "UVs");
-        // Threshold = Dynamic Parameter Param1 (driven by Niagara from curves.erosion_threshold) + ErodeOffset (instance preview).
-        const std::string dyn = p.node("MaterialExpressionDynamicParameter", {{"parameter_index", 0}, {"default_value", json{{"linear_color", json::array({0, 0, 0, 0})}}}}, -1200, 1550);
+        // Threshold = Dynamic Parameter Param1 (driven by Niagara from curves.erosion_threshold; standalone: row 1 R
+        // of the curves texture, else an Erode parameter) + ErodeOffset (instance preview).
+        std::pair<std::string, std::string> thSrc;
+        if (!sa) thSrc = {p.node("MaterialExpressionDynamicParameter", {{"parameter_index", 0}, {"default_value", json{{"linear_color", json::array({0, 0, 0, 0})}}}}, -1200, 1550), "R"};
+        else if (!tl.lut1.empty()) thSrc = {tl.lut1, "R"};
+        else thSrc = {p.scalar("Erode", 0.0f, -1200, 1550), ""};
         const std::string bias = p.scalar("ErodeOffset", 0.0f, -1200, 1700);
-        const std::string th = p.binary("MaterialExpressionAdd", dyn, "R", bias, "", -1000, 1600);
-        const std::string soft = p.scalar("ErosionSoftness", jf(e, "softness", 0.1f), -1000, 1750);
-        const std::string thMax = p.binary("MaterialExpressionAdd", th, "", soft, "", -850, 1700);
-        const std::string ss = p.node("MaterialExpressionSmoothStep", json::object(), -700, 1400);
-        p.link(th, "", ss, "Min");
-        p.link(thMax, "", ss, "Max");
-        p.link(s, "R", ss, "Value");
+        const std::string th = p.binary("MaterialExpressionAdd", thSrc.first, thSrc.second, bias, "", -1000, 1600);
+        const std::string ss = erosionMaskNode(p, e, s, th, features);
         // Threshold <= 0 disables erosion, as in the preview (docs/spec/19 REQ-FX-006): on = Step(1e-6, th),
         // mask = Lerp(1, smoothstep, on), and the edge band is multiplied by `on` too.
         const std::string on = p.node("MaterialExpressionStep", {{"const_y", 1e-6f}}, -850, 1850);
@@ -1108,10 +1454,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         const float ew = jf(e, "edge_width", 0.0f);
         if (ew > 0) {
             const std::string width = p.scalar("EdgeWidth", ew, -700, 1600);
-            const std::string diff = p.binary("MaterialExpressionSubtract", s, "R", th, "", -550, 1500);
-            const std::string q = p.binary("MaterialExpressionDivide", diff, "", width, "", -400, 1500);
-            const std::string sat = p.unary("MaterialExpressionSaturate", q, "", -250, 1500);
-            const std::string band = p.unary("MaterialExpressionOneMinus", sat, "", -100, 1500);
+            const std::string band = erosionBandNode(p, e, s, th, width, features);
             const std::string masked = p.binary("MaterialExpressionMultiply", band, "", gated, "", 50, 1450);
             const std::string maskedOn = p.binary("MaterialExpressionMultiply", masked, "", on, "", 120, 1500);
             const json ec = jv(e, "edge_color", json::array({0, 0, 0}));
@@ -1161,7 +1504,13 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         p.output(alpha, "", "MP_OPACITY");
     }
     const float refr = jf(mat, "refraction", 0.0f);
-    if (refr > 0 && blend != "opaque") {
+    // A ribbon without a distortion texture refracts by its view-space normal in the preview (~0 for a camera-facing
+    // ribbon); the TexCoord bulge would be huge on tiled ribbons (u >> 1), so such a ribbon gets no refraction output.
+    const bool ribbonNoRefraction = ribbon && dist.first.empty();
+    if (refr > 0 && blend != "opaque" && ribbonNoRefraction)
+        notes.push_back("refraction is not built for a ribbon without a distortion texture (the preview offsets by the ribbon normal, "
+                        "about 0 when it faces the camera): connect a distortion texture to refract in UE");
+    if (refr > 0 && blend != "opaque" && !ribbonNoRefraction) {
         // 2D screen offset = 0.1 x Refraction x alpha x n; n from the distortion RG, else a bulge from the UVs.
         std::string n;
         if (!dist.first.empty()) {
@@ -1180,6 +1529,35 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
         features.push_back("refraction");
     }
 
+    if (sa && sa->scale && !tl.lut1.empty()) {
+        // Scale about the object's pivot: offset = (world position - object position) x (scale - 1).
+        const std::string wp = p.node("MaterialExpressionWorldPosition", json::object(), 200, 2600);
+        const std::string op = p.node("MaterialExpressionObjectPositionWS", json::object(), 200, 2700);
+        const std::string rel = p.binary("MaterialExpressionSubtract", wp, "", op, "", 350, 2600);
+        const std::string s1 = p.binaryConst("MaterialExpressionSubtract", tl.lut1, "B", 1.0f, 350, 2750);
+        const std::string off = p.binary("MaterialExpressionMultiply", rel, "", s1, "", 500, 2600);
+        p.output(off, "", "MP_WORLD_POSITION_OFFSET");
+        features.push_back("scale_over_life");
+    }
+    if (sa) {
+        notes.push_back("standalone material (no particle nodes): use it on a static mesh or a plane. It plays from the material's clock: "
+                        "StartTime = world time in seconds when it starts (set it on a dynamic material instance, e.g. from Get Game Time in "
+                        "Seconds), Loop 1 repeats every EffectDuration seconds (0 plays once), EffectTime >= 0 replaces the clock (animate it "
+                        "in Sequencer)");
+        if (ribbon) {
+            notes.push_back("ribbon layer: put the material on the baked ribbon mesh (fx.ribbon / fx.beam 'geometry' output -> out.mesh "
+                            "static mesh; see layer.baked_mesh); camera-facing ribbons are baked facing bake_view. It has no VAT World "
+                            "Position Offset: for an out.vat bake (SM_<name>_VAT) use a material with the out.vat HLSL snippet on World "
+                            "Position Offset instead");
+        } else if (!meshLike) {
+            char buf[320];
+            const float size = layer.contains("standalone") ? jf(layer["standalone"], "size_ref_m", 0.0f) : 0.0f;
+            std::snprintf(buf, sizeof(buf), "%s layer: put the material on a plane%s; it does not turn to the camera%s",
+                          type.c_str(), size > 0 ? (" of " + std::to_string((int)std::lround(size * 100.0f)) + " cm (the largest sprite)").c_str() : "",
+                          type == "particles" ? ", and particle motion and counts need Niagara or the point cache" : "");
+            notes.push_back(buf);
+        }
+    }
     plan["material_props"] = mprops;
     plan["usage"] = usage;
     plan["nodes"] = std::move(p.nodes);
@@ -1189,6 +1567,209 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}) 
     plan["notes"] = notes;
     (void)type;
     return plan;
+}
+
+// Deferred Decal material of an fx.decal layer (docs/spec/24-decals.md §5.2). It always plays from its own clock
+// (the standalone timeline of §5.4 with the layer's curves texture): lut0 = tint RGB / opacity (incl. fade),
+// lut1 = (erosion threshold, glow, footprint scale, 1). Deferred decals cannot use World Position Offset, so a
+// footprint that changes size scales the UVs inside the largest box and masks the rest.
+json decalMaterialPlan(const json& layer, const TextureMetaMap& textures, const json& effectMeta) {
+    (void)textures;
+    const json mat = jv(layer, "material", json::object());
+    const json tex = jv(layer, "textures", json::object());
+    const json dj = jv(layer, "decal", json::object());
+    const json st = jv(layer, "standalone", json::object());
+    json features = json::array({"decal", "decal_color"});
+    json notes = json::array();
+    MaterialPlan p;
+    json plan = json::object();
+    plan["name"] = mat.value("name", std::string("M_FX_Decal"));
+    plan["target"] = "decal";
+    plan["layer"] = layer.value("name", std::string());
+    plan["blend_mode"] = enumRef("BlendMode", {"BLEND_TRANSLUCENT"});
+    plan["shading_model"] = enumRef("MaterialShadingModel", {"MSM_DEFAULT_LIT"});
+    json mprops = json::object();
+    mprops["material_domain"] = enumRef("MaterialDomain", {"MD_DEFERRED_DECAL", "MD_DEFERREDDECAL"});
+
+    StandaloneSpec sa;
+    sa.curves = st.contains("curves") ? textureRef(st["curves"]) : json();
+    sa.samples = st.value("samples", 1);
+    sa.scale = st.value("scale", false);
+    sa.effectDuration = jf(effectMeta, "duration_seconds", 1.0f);
+    sa.layerStart = jf(layer, "start_seconds", 0.0f);
+    sa.layerDuration = jf(layer, "duration_seconds", 1.0f);
+    const Timeline tl = standaloneTimeline(p, sa);
+
+    // ---- decal UV (TexCoord0 is the decal's projected uv), scaled inside the largest box
+    std::string uv = p.node("MaterialExpressionTextureCoordinate", {{"coordinate_index", 0}}, -1800, 0);
+    std::string box;
+    if (sa.scale && !tl.lut1.empty()) {
+        const std::string c = p.binaryConst("MaterialExpressionSubtract", uv, "", 0.5f, -1700, 0);
+        const std::string dv = p.binary("MaterialExpressionDivide", c, "", tl.lut1, "B", -1600, 0);
+        uv = p.binaryConst("MaterialExpressionAdd", dv, "", 0.5f, -1500, 0);
+        const std::string ab = p.unary("MaterialExpressionAbs", dv, "", -1500, 120);
+        const std::string inside = p.node("MaterialExpressionSubtract", {{"const_a", 0.5f}}, -1400, 120);
+        p.link(ab, "", inside, "B");
+        const std::string stp = p.node("MaterialExpressionStep", {{"const_y", 0.0f}}, -1300, 120);
+        p.link(inside, "", stp, "X");
+        const std::string r = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", false}, {"b", false}, {"a", false}}, -1200, 120);
+        p.link(stp, "", r, "");
+        const std::string g = p.node("MaterialExpressionComponentMask", {{"r", false}, {"g", true}, {"b", false}, {"a", false}}, -1200, 200);
+        p.link(stp, "", g, "");
+        box = p.binary("MaterialExpressionMultiply", r, "", g, "", -1100, 120);
+        features.push_back("scale_over_life");
+    }
+
+    // ---- base colour / coverage
+    std::string colN, colO, alphaN, alphaO;
+    if (tex.contains("color")) {
+        const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -1000, 0);
+        p.texture(s, textureRef(tex["color"]));
+        p.link(uv, "", s, "UVs");
+        colN = s;
+        colO = "RGB";
+        alphaN = s;
+        alphaO = "A";
+        features.push_back("texture");
+    } else {
+        // Soft disc: 1 - smoothstep(0.5, 1, 2 |uv - 0.5|), as the preview.
+        const std::string c = p.node("MaterialExpressionConstant2Vector", {{"r", 0.5f}, {"g", 0.5f}}, -1200, 300);
+        const std::string d = p.binary("MaterialExpressionDistance", uv, "", c, "", -1050, 300);
+        const std::string d2 = p.binaryConst("MaterialExpressionMultiply", d, "", 2.0f, -900, 300);
+        const std::string ss = p.node("MaterialExpressionSmoothStep", {{"const_min", 0.5f}, {"const_max", 1.0f}}, -750, 300);
+        p.link(d2, "", ss, "Value");
+        alphaN = p.unary("MaterialExpressionOneMinus", ss, "", -600, 300);
+        features.push_back("soft_disc");
+    }
+    const std::string tint = p.vector("Tint", json::array({1, 1, 1, 1}), -800, 500);
+    const std::string dcol = p.node("MaterialExpressionDecalColor", json::object(), -800, 650);
+    const std::string life = p.node("MaterialExpressionDecalLifetimeOpacity", json::object(), -800, 750);
+    std::string color = colN.empty() ? tint : p.binary("MaterialExpressionMultiply", colN, colO, tint, "RGB", -600, 0);
+    std::string colorOut = colN.empty() ? "RGB" : "";
+    color = p.binary("MaterialExpressionMultiply", color, colorOut, tl.lut0, "RGB", -450, 0);
+    color = p.binary("MaterialExpressionMultiply", color, "", dcol, "RGB", -300, 0);
+    std::string alpha = p.binary("MaterialExpressionMultiply", alphaN, alphaO, tint, "A", -600, 300);
+    alpha = p.binary("MaterialExpressionMultiply", alpha, "", tl.lut0, "A", -500, 300);
+    alpha = p.binary("MaterialExpressionMultiply", alpha, "", tl.visible, "", -400, 300);
+    alpha = p.binary("MaterialExpressionMultiply", alpha, "", life, "", -300, 300);
+    alpha = p.binary("MaterialExpressionMultiply", alpha, "", dcol, "A", -200, 300);
+    if (!box.empty()) alpha = p.binary("MaterialExpressionMultiply", alpha, "", box, "", -100, 300);
+
+    // ---- erosion (threshold from the curves: dissolve = ramp, grow = 1 - ramp)
+    std::string edgeEmissive;
+    if (mat.contains("erosion") && tex.contains("erosion")) {
+        const json e = mat["erosion"];
+        const json sc = jv(e, "uv_scale", json::array({1, 1})), sp = jv(e, "uv_scroll", json::array({0, 0}));
+        const float su = sc.is_array() && sc.size() >= 2 ? sc[0].get<float>() : 1.0f, sv = sc.is_array() && sc.size() >= 2 ? sc[1].get<float>() : 1.0f;
+        const float pu = sp.is_array() && sp.size() >= 2 ? sp[0].get<float>() : 0.0f, pv = sp.is_array() && sp.size() >= 2 ? sp[1].get<float>() : 0.0f;
+        std::string euv = uv;
+        if (su != 1.0f || sv != 1.0f) {
+            const std::string k = p.node("MaterialExpressionConstant2Vector", {{"r", su}, {"g", sv}}, -1500, 1400);
+            euv = p.binary("MaterialExpressionMultiply", euv, "", k, "", -1400, 1300);
+        }
+        if (pu != 0.0f || pv != 0.0f) {
+            const std::string pan = p.node("MaterialExpressionPanner", {{"speed_x", pu}, {"speed_y", pv}}, -1300, 1300);
+            p.link(euv, "", pan, "Coordinate");
+            euv = pan;
+        }
+        const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1300);
+        p.texture(s, textureRef(tex["erosion"]));
+        p.link(euv, "", s, "UVs");
+        const std::string bias = p.scalar("ErodeOffset", 0.0f, -1200, 1700);
+        const std::string th = p.binary("MaterialExpressionAdd", tl.lut1, "R", bias, "", -1000, 1600);
+        const std::string ss = erosionMaskNode(p, e, s, th, features);
+        const std::string on = p.node("MaterialExpressionStep", {{"const_y", 1e-6f}}, -850, 1850);
+        p.link(th, "", on, "X");
+        const std::string gated = p.node("MaterialExpressionLinearInterpolate", {{"const_a", 1.0f}}, -550, 1400);
+        p.link(ss, "", gated, "B");
+        p.link(on, "", gated, "Alpha");
+        alpha = p.binary("MaterialExpressionMultiply", alpha, "", gated, "", 0, 300);
+        features.push_back("erosion");
+        const float ew = jf(e, "edge_width", 0.0f);
+        if (ew > 0) {
+            const std::string width = p.scalar("EdgeWidth", ew, -700, 1600);
+            const std::string band = erosionBandNode(p, e, s, th, width, features);
+            const std::string masked = p.binary("MaterialExpressionMultiply", band, "", gated, "", 50, 1450);
+            const std::string maskedOn = p.binary("MaterialExpressionMultiply", masked, "", on, "", 120, 1500);
+            const json ec = jv(e, "edge_color", json::array({0, 0, 0}));
+            json rgba = json::array({ec.size() > 0 ? ec[0] : json(0), ec.size() > 1 ? ec[1] : json(0), ec.size() > 2 ? ec[2] : json(0), 1});
+            const std::string ecol = p.vector("EdgeColor", rgba, 50, 1650);
+            edgeEmissive = p.binary("MaterialExpressionMultiply", maskedOn, "", ecol, "RGB", 200, 1500);
+            features.push_back("erosion_edge");
+        }
+    }
+
+    // ---- outputs
+    if (dj.value("affect_color", true)) p.output(color, "", "MP_BASE_COLOR");
+    else notes.push_back("affect_color off: the decal writes no BaseColor (normal / emissive only)");
+    if (tex.contains("normal")) {
+        const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "NormalTex"}}, -1000, 2000);
+        p.texture(s, textureRef(tex["normal"]));
+        p.link(uv, "", s, "UVs");
+        const std::string ns = p.scalar("NormalStrength", jf(dj, "normal_strength", 1.0f), -1000, 2150);
+        const std::string xy = p.binary("MaterialExpressionAppendVector", ns, "", ns, "", -850, 2150);
+        const std::string one = p.node("MaterialExpressionConstant", {{"r", 1.0f}}, -850, 2250);
+        const std::string xyz = p.binary("MaterialExpressionAppendVector", xy, "", one, "", -700, 2150);
+        const std::string n = p.binary("MaterialExpressionMultiply", s, "RGB", xyz, "", -550, 2000);
+        p.output(n, "", "MP_NORMAL");
+        features.push_back("decal_normal");
+    }
+    const float rough = jf(dj, "roughness", -1.0f);
+    if (rough >= 0) {
+        p.output(p.scalar("Roughness", rough, -400, 2400), "", "MP_ROUGHNESS");
+        features.push_back("roughness");
+    }
+    std::string emis;
+    if (jf(dj, "glow_max", 0.0f) > 0) {
+        const json gc = jv(dj, "glow_color", json::array({1, 0.35, 0.08}));
+        const json rgba = json::array({gc.size() > 0 ? gc[0] : json(1), gc.size() > 1 ? gc[1] : json(1), gc.size() > 2 ? gc[2] : json(1), 1});
+        const std::string glowCol = p.vector("GlowColor", rgba, -600, 2600);
+        emis = glowCol;
+        std::string emisOut = "RGB";
+        if (tex.contains("emissive")) {
+            const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "EmissiveTex"}}, -1000, 2700);
+            p.texture(s, textureRef(tex["emissive"]));
+            p.link(uv, "", s, "UVs");
+            emis = p.binary("MaterialExpressionMultiply", s, "RGB", glowCol, "RGB", -450, 2650);
+            emisOut = "";
+        }
+        emis = p.binary("MaterialExpressionMultiply", emis, emisOut, tl.lut1, "G", -300, 2650);
+        features.push_back("decal_emissive");
+    }
+    if (!edgeEmissive.empty()) emis = emis.empty() ? edgeEmissive : p.binary("MaterialExpressionAdd", emis, "", edgeEmissive, "", 350, 2650);
+    if (!emis.empty()) p.output(emis, "", "MP_EMISSIVE_COLOR");
+    p.output(alpha, "", "MP_OPACITY");
+
+    notes.push_back("deferred decal material: place it with a Decal Actor or a Niagara Decal Renderer (see niagara_steps); this script "
+                    "spawns no actors. It plays from the material's clock: StartTime = world time when it appears, Loop 1 repeats every "
+                    "EffectDuration seconds (set 0 for gameplay), EffectTime >= 0 replaces the clock (Niagara: bind it to Engine.System.Age)");
+    notes.push_back("receivers need 'Receives Decals' (default on); with Substrate enabled the legacy decal inputs are converted - check the look");
+    if (sa.scale) notes.push_back("the footprint scales inside the largest Decal Size (deferred decals cannot use World Position Offset); the texture "
+                                  "needs a transparent border and clamp addressing");
+    plan["material_props"] = mprops;
+    plan["usage"] = json::array();
+    plan["nodes"] = std::move(p.nodes);
+    plan["links"] = std::move(p.links);
+    plan["outputs"] = std::move(p.outputs);
+    plan["features"] = features;
+    plan["notes"] = notes;
+    return plan;
+}
+
+// Extra editor checks for effects with decal layers (docs/spec/24-decals.md §5.4); nothing otherwise.
+void appendDecalEditorChecks(json& meta) {
+    if (!meta.is_object() || !meta.contains("layers") || !meta["layers"].is_array() || !meta.contains("editor_checks")) return;
+    bool any = false;
+    for (const json& L : meta["layers"]) any = any || (L.is_object() && L.value("type", std::string()) == "decal");
+    if (!any) return;
+    json& c = meta["editor_checks"];
+    c.push_back("decal layers: each M_FX_* decal material compiles (Material Domain Deferred Decal) and shows on a surface when placed with a "
+                "Decal Actor (location / rotation / Decal Size / Sort Order from niagara_steps or decal_placements)");
+    c.push_back("decal layers in Niagara: Decal Renderer on a CPU-simulated emitter, Particles.DecalSize / DecalOrientation set, EffectTime "
+                "bound to Engine.System.Age");
+    c.push_back("decal materials: set Loop = 0 on the instance for gameplay (the default 1 repeats the effect)");
+    c.push_back("decal receivers: the receiving meshes have Receives Decals on (Decal Response); translucent surfaces get no decals");
+    c.push_back("Substrate projects: the decal's legacy inputs (BaseColor, Normal, Emissive, Opacity) are converted; compare with the tool preview");
 }
 
 json effectEditorChecks() {
@@ -1201,14 +1782,99 @@ json effectEditorChecks() {
         "refraction layers: strength of the 2D offset (Refraction parameter) against the tool preview",
         "lit translucent and six-way layers: brightness under the level lighting",
         "post process (bloom, exposure, tone mapping): match FX_<name>.json 'post' with a Post Process Volume",
+        "standalone materials (*_Standalone): on a plane or mesh in the level they play from StartTime (Loop 1 by default); scrub with EffectTime",
     });
+}
+
+// Extra editor checks for effects with ribbon / beam layers (docs/spec/23-ribbons.md §5); nothing otherwise, so
+// manifests without ribbons are unchanged.
+void appendRibbonEditorChecks(json& meta) {
+    if (!meta.is_object() || !meta.contains("layers") || !meta["layers"].is_array() || !meta.contains("editor_checks")) return;
+    bool any = false, blade = false, beam = false;
+    for (const json& L : meta["layers"]) {
+        if (!L.is_object() || L.value("kind", std::string()) != "ribbons") continue;
+        any = true;
+        const json r = L.value("ribbon", json::object());
+        blade = blade || r.value("source", std::string()) == "blade";
+        beam = beam || L.value("type", std::string()) == "beam";
+    }
+    if (!any) return;
+    json& c = meta["editor_checks"];
+    c.push_back("ribbon layers: Ribbon Renderer UV0 Settings (Distribution Mode, Tiling Length) as in niagara_steps, and the material has "
+                "Used with Niagara Ribbons");
+    c.push_back("ribbon layers: texture direction against the tool preview (U from the head = newest point to the tail, V 0 -> 1 across "
+                "the width); if it is mirrored, set UV0 Scale (1, -1) and Offset (0, 1) (or Scale (-1, 1) / Offset (1, 0) along the length)");
+    if (blade)
+        c.push_back("blade ribbons (Facing Mode Custom Side Vector): the ribbon spans the blade from base to tip (RibbonWidth = blade length; "
+                    "RibbonFacing = the blade direction)");
+    if (beam)
+        c.push_back("beam layers: the Dynamic Beam template's Beam Start / Beam End / Beam Width inputs (module input names differ between "
+                    "engine versions) and the jitter against the preview");
+}
+
+// material_target of out.effect / out.flipbook: particles (default), standalone or both.
+std::string materialTarget(const json& meta) {
+    const std::string t = meta.is_object() ? meta.value("material_target", std::string("particles")) : std::string("particles");
+    return t == "standalone" || t == "both" ? t : std::string("particles");
 }
 
 json buildEffectMaterialPlans(const json& effectMeta, const TextureMetaMap& textures) {
     json plans = json::array();
-    if (effectMeta.is_object() && effectMeta.contains("layers") && effectMeta["layers"].is_array())
-        for (const json& L : effectMeta["layers"]) plans.push_back(effectMaterialPlan(L, textures));
+    if (!effectMeta.is_object() || !effectMeta.contains("layers") || !effectMeta["layers"].is_array()) return plans;
+    const std::string target = materialTarget(effectMeta);
+    for (const json& L : effectMeta["layers"]) {
+        if (L.value("type", std::string()) == "decal") { // one Deferred Decal material whatever the target (docs/spec/24 §5.2)
+            plans.push_back(decalMaterialPlan(L, textures, effectMeta));
+            continue;
+        }
+        if (target != "standalone") plans.push_back(effectMaterialPlan(L, textures));
+        if (target == "particles") continue;
+        const json st = jv(L, "standalone", json::object());
+        StandaloneSpec sa;
+        sa.curves = st.contains("curves") ? textureRef(st["curves"]) : json();
+        sa.samples = st.value("samples", 1);
+        sa.scale = st.value("scale", false);
+        sa.effectDuration = jf(effectMeta, "duration_seconds", 1.0f);
+        sa.layerStart = jf(L, "start_seconds", 0.0f);
+        sa.layerDuration = jf(L, "duration_seconds", 1.0f);
+        plans.push_back(effectMaterialPlan(L, textures, &sa));
+    }
     return plans;
+}
+
+// Particle-free material for a colour out.flipbook (material_target standalone / both): the atlas played by
+// the material's clock at the flipbook's fps, with frame blending (motion vectors when the atlas has them),
+// premultiplied alpha as alpha composite and the emissive scale on the Emissive default (applied by the script).
+json flipbookStandalonePlan(const json& meta, const TextureMetaMap& textures) {
+    const json sub = jv(meta, "sub_uv", json::object());
+    const int cols = std::max(1, sub.value("columns", 1)), rows = std::max(1, sub.value("rows", 1));
+    const int frames = std::max(1, sub.value("frames", cols * rows));
+    const float fps = jf(sub, "fps", 30.0f) > 0 ? jf(sub, "fps", 30.0f) : 30.0f;
+    std::string base = meta.value("name", std::string("Flipbook"));
+    if (base.rfind("T_", 0) == 0) base = base.substr(2);
+    const json colorRef = {{"asset", meta.value("name", std::string())}, {"out_node", meta.value("node", std::string())}, {"role", "color"}, {"exported", true}};
+    json m = {{"name", "M_" + base},
+              {"blend", sub.value("premultiplied", false) ? "premultiplied" : "alpha"},
+              {"lit", false},
+              {"two_sided", true},
+              {"subuv", {{"columns", cols}, {"rows", rows}, {"frame_blend", true}}},
+              {"motion_vectors", false},
+              {"mv_strength", jf(meta, "motion_vector_strength", 0.05f)}};
+    json tex = {{"color", colorRef}};
+    const std::string mvFile = meta.value("motion_vector_texture", std::string());
+    if (!mvFile.empty()) {
+        const std::string mvName = std::filesystem::path(mvFile).stem().string();
+        m["motion_vectors"] = true;
+        tex["motion_vectors"] = {{"asset", mvName}, {"out_node", meta.value("node", std::string())}, {"role", "motion_vector"}, {"exported", true}};
+    }
+    const json layer = {{"name", meta.value("name", std::string())}, {"type", "sprite"}, {"kind", "sprites"}, {"material", m}, {"textures", tex}};
+    StandaloneSpec sa;
+    sa.frames = frames;
+    sa.cells = frames;
+    sa.effectDuration = sa.layerDuration = (float)frames / fps;
+    json plan = effectMaterialPlan(layer, textures, &sa);
+    plan["layer"] = "";
+    return plan;
 }
 
 } // namespace
@@ -1240,10 +1906,17 @@ json buildExportManifest(const std::string& directory, const ProjectSettings& se
         e["path"] = rel;
         e["kind"] = f->kind;
         e["meta"] = f->meta.is_null() ? json::object() : f->meta;
+        if (f->kind == "flipbook" && e["meta"].is_object() && materialTarget(e["meta"]) != "particles" && e["meta"].value("srgb", true) &&
+            e["meta"].value("role", std::string("color")) == "color") {
+            // out.flipbook material_target standalone / both: a particle-free material plan (§5.4).
+            e["meta"]["standalone_material"] = flipbookStandalonePlan(e["meta"], textures);
+        }
         if (f->kind == "effect" && e["meta"].is_object()) {
             // out.effect: one material plan per layer for the import script (docs/spec/19-effect-preview.md §5.3).
             e["meta"]["materials"] = buildEffectMaterialPlans(e["meta"], textures);
             e["meta"]["editor_checks"] = effectEditorChecks();
+            appendRibbonEditorChecks(e["meta"]);
+            appendDecalEditorChecks(e["meta"]);
         }
         list.push_back(std::move(e));
     }
@@ -1275,6 +1948,8 @@ std::string buildUnrealImportScript(const json& manifest) {
          "linear data flipbooks such as six-way lightmaps get no material. out.effect entries get one\n"
          "material M_FX_<effect>_<layer> per layer (SubUV, motion vectors, erosion, UV scroll, distortion,\n"
          "depth fade, fresnel, refraction) and the steps to assemble the Niagara system are printed\n"
+         "With material_target standalone / both, out.effect layers and colour flipbooks also get a particle-free\n"
+         "material (*_Standalone) that plays from its own clock on any static mesh or plane.\n"
          "(Niagara itself cannot be created from Python). Each asset is imported\n"
          "independently; a summary is logged at the end and written to import_result.json next to the\n"
          "manifest (status, imported / skipped / failed counts and a message per file), which is how a\n"

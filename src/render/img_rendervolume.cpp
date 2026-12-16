@@ -1,5 +1,7 @@
 // img.rendervolume — ray-marches a density volume to an image (smoke / fire previews, six-way lighting bakes).
-// Spec: docs/spec/09-render-preview.md (REQ-RENDER-012, quality parameters REQ-RENDER-039)
+// Spec: docs/spec/09-render-preview.md (REQ-RENDER-012, quality parameters REQ-RENDER-039),
+// toon shading: docs/spec/25-toon.md (REQ-TOON-014)
+#include "core/toon.h"
 #include "render/render_node_common.h"
 
 #include <cmath>
@@ -66,6 +68,31 @@ void cookRenderVolume(CookContext& ctx) {
     o.detailOffset = ctx.v3("detail_offset");
     o.shadowTint = ctx.v4("shadow_tint").xyz();
     o.albedoDense = nonNeg3(ctx.v4("albedo_dense").xyz());
+    // Toon shading (docs/spec/25-toon.md §3.4); off unless shading == toon.
+    VolumeToonOptions& t = o.toon;
+    t.enabled = ctx.menuIs("shading", "toon");
+    if (t.enabled && ctx.menuIs("toon_output", "data") && (o.output == VolumeOutput::Beauty || o.output == VolumeOutput::Alpha)) {
+        o.output = VolumeOutput::ToonData; // the G-buffer itself
+        t.enabled = false;
+    }
+    t.bands = clampT(ctx.i("toon_bands"), 0, 16);
+    t.bandSoftness = clampT(finite(ctx.f("toon_band_softness"), 0.0f), 0.0f, 1.0f);
+    t.ramp = &ctx.ramp("toon_ramp");
+    t.smoothing = clampT(finite(ctx.f("toon_smoothing"), 0.0f), 0.0f, 32.0f);
+    t.emissionBands = clampT(ctx.i("toon_emission_bands"), 2, 16);
+    t.hardAlpha = ctx.menuIs("opacity_mode", "hard");
+    t.alphaThreshold = clampT(finite(ctx.f("alpha_threshold"), 0.5f), 0.001f, 0.999f);
+    t.alphaSoftness = clampT(finite(ctx.f("alpha_softness"), 0.0f), 0.0f, 1.0f);
+    t.outlineWidth = clampT(finite(ctx.f("outline_width"), 0.0f), 0.0f, 64.0f);
+    t.outlineOutside = ctx.menuIs("outline_position", "outside");
+    t.lineColor = ctx.v4("line_color");
+    t.innerLineWidth = clampT(finite(ctx.f("inner_line_width"), 0.0f), 0.0f, 16.0f);
+    t.lineDepthThreshold = clampT(finite(ctx.f("line_depth_threshold"), 0.08f), 0.001f, 1.0f);
+    t.rimWidth = clampT(finite(ctx.f("rim_width"), 0.0f), 0.0f, 64.0f);
+    t.rimColor = ctx.v4("rim_color");
+    t.rimFacing = clampT(finite(ctx.f("rim_facing"), 0.3f), -1.0f, 1.0f);
+    if (t.enabled && (o.output == VolumeOutput::SixWayPositive || o.output == VolumeOutput::SixWayNegative))
+        ctx.warn("shading = toon has no effect on six-way outputs (they are lighting data for a six-way material); render beauty or alpha for toon flipbooks");
     BBox b;
     if (!density->empty()) {
         b.expand(density->bmin);
@@ -150,6 +177,41 @@ NodeTypeDef makeRenderVolume() {
                  .tip("Colour of light deep in the shadow (per-channel transmittance Ts^(1/tint)); white = neutral, warm tints give "
                       "rich smoke shadows (beauty)."),
              P::Color("albedo_dense", 1, 1, 1, 1).tip("Albedo multiplier reached at density 1: tints the dense cores differently from thin wisps (beauty)."),
+             // ---- toon / anime-style shading (docs/spec/25-toon.md §3.4); realistic = unchanged
+             P::Menu("shading", {"realistic", "toon"}, 0)
+                 .tip("realistic: physically based smoke. toon: cel-shaded (anime) look for beauty and alpha: stepped light / shadow "
+                      "bands through toon_ramp, crisp alpha, stepped fire bands, outline and inner lines where puffs overlap. "
+                      "light_color, ambient, albedo, light2, sky and fire_light have no effect in toon; emission uses emission_ramp "
+                      "(not black-body). Six-way outputs ignore it."),
+             P::Menu("toon_output", {"shaded", "data"}, 0)
+                 .tip("shaded: the cel-shaded image. data: the toon G-buffer instead (R = key-light value, G = opacity, B = heat "
+                      "coverage, A = depth of the alpha_threshold surface, 1 = none) for custom shading with img.wrangle / img.toon.")
+                 .showIf("shading==toon"),
+             P::Int("toon_bands", 3).hardRange(0, 16).tip("Number of light bands (2 = two-tone light / shadow). 0 = map the light through toon_ramp "
+                                                          "directly (use a constant ramp for custom band thresholds).").showIf("shading==toon"),
+             P::Float("toon_band_softness", 0).hardRange(0, 1).tip("Softens each band step (0 = hard cel steps, 0.1-0.3 = slightly smoothed).").showIf("shading==toon"),
+             P::ColorRamp("toon_ramp", toon::defaultRamp())
+                 .tip("Colour by quantised light: left = shadow side, right = lit side. Default: blue-grey shadow -> grey -> white.").showIf("shading==toon"),
+             P::Float("toon_smoothing", 0).range(0, 8).hardRange(0, 32)
+                 .tip("Blur (pixels) of the light and heat before banding: removes speckled bands on noisy sims. 0 = off, 1-3 typical.").showIf("shading==toon"),
+             P::Int("toon_emission_bands", 4).hardRange(2, 16)
+                 .tip("Fire bands from the temperature (needs the temperature input): N bands give N-1 fire colours from emission_ramp. "
+                      "emission_scale scales the heat (more = more of the hot bands).").showIf("shading==toon"),
+             P::Menu("opacity_mode", {"soft", "hard"}, 1).tip("hard: alpha is 0 or 1 at alpha_threshold (cel look). soft: the volume's opacity.").showIf("shading==toon"),
+             P::Float("alpha_threshold", 0.5).hardRange(0.001, 0.999)
+                 .tip("Opacity at which the toon silhouette (and its depth for inner lines) is placed. Lower = fuller shapes.").showIf("shading==toon"),
+             P::Float("alpha_softness", 0).hardRange(0, 1).tip("Softens the hard alpha edge (0 = binary; 0.05-0.2 for anti-aliased edges).").showIf("shading==toon"),
+             P::Float("outline_width", 1.5).range(0, 8).hardRange(0, 64)
+                 .tip("Silhouette line width in output pixels (0 = off). Scale it by N when rendering at N x for out.flipbook supersample.").showIf("shading==toon"),
+             P::Menu("outline_position", {"inside", "outside"}, 0).tip("inside: the line covers the edge of the shape; outside: it is drawn around it (grows the alpha).").showIf("shading==toon"),
+             P::Color("line_color", 0.08, 0.05, 0.12, 1).tip("Colour of the outline and inner lines; alpha = line strength.").showIf("shading==toon"),
+             P::Float("inner_line_width", 1).range(0, 4).hardRange(0, 16)
+                 .tip("Lines (output pixels) where a nearer puff overlaps a farther one (depth step above line_depth_threshold). 0 = off.").showIf("shading==toon"),
+             P::Float("line_depth_threshold", 0.08).hardRange(0.001, 1)
+                 .tip("Depth step that makes an inner line, as a fraction of the volume's bounds diagonal (smaller = more lines).").showIf("shading==toon"),
+             P::Float("rim_width", 0).range(0, 8).hardRange(0, 64).tip("Width (output pixels) of a highlight along the light-facing silhouette edge (0 = off).").showIf("shading==toon"),
+             P::Color("rim_color", 1, 1, 1, 1).tip("Rim highlight colour; alpha = strength.").showIf("shading==toon"),
+             P::Float("rim_facing", 0.3).hardRange(-1, 1).tip("How directly an edge must face the light to get the rim (1 = only edges pointing at the light, -1 = all edges).").showIf("shading==toon"),
          })
         d.params.push_back(std::move(p));
     d.cook = cookRenderVolume;

@@ -4,6 +4,7 @@
 // Spec: docs/spec/19-effect-preview.md §5 (REQ-FX-030, 031)
 #include "core/image_io.h"
 #include "nodes/fx/fx_common.h"
+#include "nodes/fx/fx_ribbon_export.h"
 
 #include <cctype>
 #include <filesystem>
@@ -85,6 +86,10 @@ struct LayerAcc {
          erosion = json::array(), uvOffset = json::array(), position = json::array(), size = json::array(), count = json::array(),
          scale = json::array();
     int firstFrame = 1 << 30, lastFrame = -(1 << 30);
+    RibbonAcc ribbon; // ribbon / beam layers (docs/spec/23-ribbons.md §5)
+    Vec3 decalMax{0}; // decal layers: largest box extent (u width, depth, v height) in metres over the samples
+    Mat4 decalAxes;           // decal layers: transform of the sample with the largest footprint (its axes give the rotator)
+    float decalFootprint = -1; // that sample's footprint w * h (a zero size_over_life collapses the first sample's axes)
 };
 struct LightAcc {
     std::string name;
@@ -92,6 +97,25 @@ struct LightAcc {
     json frames = json::array(), intensity = json::array(), color = json::array(), position = json::array();
     int firstFrame = 1 << 30, lastFrame = -(1 << 30);
 };
+
+// Decal layers (docs/spec/24-decals.md §5.1): position = box centre, size = footprint width (u), one "point".
+void sampleDecal(LayerAcc& L, const SceneItem& it) {
+    const Mat4& M = it.transform;
+    const float w = length(M.transformDir(Vec3(1, 0, 0))), d = length(M.transformDir(Vec3(0, 1, 0))), h = length(M.transformDir(Vec3(0, 0, 1)));
+    if (std::isfinite(w) && std::isfinite(d) && std::isfinite(h)) {
+        L.decalMax = vmax(L.decalMax, Vec3(w, d, h));
+        if (w * h > L.decalFootprint) {
+            L.decalFootprint = w * h;
+            L.decalAxes = M;
+        }
+    }
+    L.position.push_back(r4j(M.transformPoint(Vec3(0))));
+    L.size.push_back(r4(std::isfinite(w) ? w : 0.0f));
+    L.frame.push_back(0.0f);
+    L.count.push_back(1);
+    const Vec3 ax = M.transformDir(Vec3(1, 0, 0)), ay = M.transformDir(Vec3(0, 1, 0)), az = M.transformDir(Vec3(0, 0, 1));
+    L.scale.push_back(r4(std::cbrt(std::abs(dot(ax, cross(ay, az))))));
+}
 
 void sampleItem(LayerAcc& L, const SceneItem& it, int f) {
     L.frames.push_back(f);
@@ -108,6 +132,10 @@ void sampleItem(LayerAcc& L, const SceneItem& it, int f) {
     L.particleColor.push_back(r4j(Vec4(mt.tint.x * e, mt.tint.y * e, mt.tint.z * e, mt.tint.w)));
     L.erosion.push_back(r4(it.material.erosionThreshold));
     L.uvOffset.push_back(json::array({r4(it.material.uvOffset.x), r4(it.material.uvOffset.y)}));
+    if (it.kind == SceneItemKind::Decal) {
+        sampleDecal(L, it);
+        return;
+    }
     // Centroid (world, metres), mean sprite width, mean flipbook frame, point count, uniform scale.
     Vec3 c(0);
     double w = 0, fr = 0;
@@ -127,11 +155,12 @@ void sampleItem(LayerAcc& L, const SceneItem& it, int f) {
     }
     if (n) c = c / (float)n;
     L.position.push_back(r4j(c));
-    L.size.push_back(r4(n ? (float)(w / (double)n) : 0.0f));
+    L.size.push_back(r4(it.kind == SceneItemKind::Ribbons ? ribbonMeanWidth(it) : n ? (float)(w / (double)n) : 0.0f));
     L.frame.push_back(r4(it.kind == SceneItemKind::Sprites && n ? (float)(fr / (double)n) : it.material.frame));
     L.count.push_back(n);
     const Vec3 ax = it.transform.transformDir(Vec3(1, 0, 0)), ay = it.transform.transformDir(Vec3(0, 1, 0)), az = it.transform.transformDir(Vec3(0, 0, 1));
     L.scale.push_back(r4(std::cbrt(std::abs(dot(ax, cross(ay, az))))));
+    if (it.kind == SceneItemKind::Ribbons) sampleRibbon(L.ribbon, it);
 }
 
 // Static part of the base UV offset (fx.mesh uv_offset; the scroll part is the material's Panner): the layer
@@ -164,6 +193,7 @@ json materialJson(const SceneItem& it, const std::string& matName, Vec2 uvOffset
     if (m.erosionTexture)
         j["erosion"] = {{"softness", r4(m.erosionSoftness)}, {"edge_color", r4j(m.edgeColor.xyz())}, {"edge_width", r4(m.edgeWidth)},
                         {"uv_scale", v2j(m.erosionUvScale)}, {"uv_scroll", v2j(m.erosionUvScroll)}};
+    if (m.erosionTexture && m.edgeHard) j["erosion"]["edge_mode"] = "hard"; // only when set: default exports stay byte-identical
     if (m.distortionTexture)
         j["distortion"] = {{"strength", r4(m.distortionStrength)}, {"uv_scale", v2j(m.distortionUvScale)}, {"uv_scroll", v2j(m.distortionUvScroll)}};
     if (m.fresnelPower > 0 && m.fresnelStrength != 0) j["fresnel"] = {{"power", r4(m.fresnelPower)}, {"strength", r4(m.fresnelStrength)}};
@@ -172,6 +202,127 @@ json materialJson(const SceneItem& it, const std::string& matName, Vec2 uvOffset
     j["six_way"] = m.sixWayPositive && m.sixWayNegative;
     if (m.sixWayPositive && m.sixWayNegative) j["emission_color"] = r4j(m.emissionColor);
     return j;
+}
+
+// Curves texture of a layer for the particle-free UE material (docs/spec/19 §5.4): width = samples (at most
+// 4096, resampled linearly), height 2. Row 0 = curves.particle_color (RGBA), row 1 = (erosion_threshold,
+// frame, scale, 1) where scale is curves.scale for mesh layers and size / largest size for sprites.
+constexpr int kMaxCurveSamples = 4096;
+
+struct CurvesTexture {
+    Image image;
+    float sizeRef = 0;  // largest sprite size (m), the plane size the material expects
+    bool scale = false; // the scale row is not constant 1: drive World Position Offset
+};
+
+CurvesTexture curvesTexture(const LayerAcc& L, bool meshLayer) {
+    const size_t n = L.frames.size();
+    CurvesTexture c;
+    for (const json& v : L.size) c.sizeRef = std::max(c.sizeRef, v.get<float>());
+    std::vector<Vec4> row0(n), row1(n);
+    for (size_t i = 0; i < n; ++i) {
+        const json& pc = L.particleColor[i];
+        row0[i] = Vec4(pc[0].get<float>(), pc[1].get<float>(), pc[2].get<float>(), pc[3].get<float>());
+        const float sc = meshLayer ? L.scale[i].get<float>() : (c.sizeRef > 0 ? L.size[i].get<float>() / c.sizeRef : 1.0f);
+        row1[i] = Vec4(L.erosion[i].get<float>(), L.frame[i].get<float>(), sc, 1.0f);
+        if (std::abs(sc - 1.0f) > 1e-3f) c.scale = true;
+    }
+    const int w = (int)std::clamp<size_t>(n, 1, kMaxCurveSamples);
+    c.image = Image(w, 2);
+    for (int x = 0; x < w; ++x) {
+        Vec4 a(0, 0, 0, 0), b(0, 0, 0, 1);
+        if (n == 1) {
+            a = row0[0];
+            b = row1[0];
+        } else if (n > 1) {
+            const float t = w > 1 ? (float)x / (float)(w - 1) * (float)(n - 1) : 0.0f;
+            const size_t i0 = std::min((size_t)t, n - 1), i1 = std::min(i0 + 1, n - 1);
+            const float f = t - (float)i0;
+            a = lerp(row0[i0], row0[i1], f);
+            b = lerp(row1[i0], row1[i1], f);
+        }
+        float* p0 = c.image.px(x, 0);
+        float* p1 = c.image.px(x, 1);
+        for (int k = 0; k < 4; ++k) {
+            p0[k] = std::isfinite(a[k]) ? a[k] : 0.0f;
+            p1[k] = std::isfinite(b[k]) ? b[k] : 0.0f;
+        }
+    }
+    return c;
+}
+
+// Unreal rotator (degrees) of the rotation whose X / Y / Z axes are given (TMatrix::Rotator, UnrealMath.cpp).
+struct UeRotator {
+    double pitch = 0, yaw = 0, roll = 0;
+};
+UeRotator ueRotatorFromAxes(Vec3 X, Vec3 Y, Vec3 Z) {
+    constexpr double kDeg = 180.0 / 3.14159265358979323846;
+    auto clean = [](Vec3 v) { // -0 and rounding noise would flip atan2 by 180 degrees at the poles
+        for (int i = 0; i < 3; ++i)
+            if (std::abs(v[i]) < 1e-6f) v[i] = 0.0f;
+        return v;
+    };
+    X = clean(X);
+    Y = clean(Y);
+    Z = clean(Z);
+    UeRotator r;
+    r.pitch = std::atan2((double)X.z, std::sqrt((double)X.x * X.x + (double)X.y * X.y)) * kDeg;
+    r.yaw = std::atan2((double)X.y, (double)X.x) * kDeg;
+    const double sy = std::sin(r.yaw / kDeg), cy = std::cos(r.yaw / kDeg);
+    const double syx = -sy, syy = cy; // Y axis of FRotationMatrix(pitch, yaw, 0) = (-sin yaw, cos yaw, 0)
+    r.roll = std::atan2(Z.x * syx + Z.y * syy, Y.x * syx + Y.y * syy) * kDeg;
+    auto snap = [](double v) { return std::abs(v) < 1e-6 ? 0.0 : std::round(v * 10000.0) / 10000.0; };
+    r.pitch = snap(r.pitch);
+    r.yaw = snap(r.yaw);
+    r.roll = snap(r.roll);
+    return r;
+}
+
+// decal{} of a decal layer (docs/spec/24-decals.md §5): placement in Unreal units. Internal (x, y, z) ->
+// Unreal S(v) = (x, z, y); the decal's local X = S(D) (projection), Y = S(V), Z = S(U).
+json decalJson(const LayerAcc& L, double fps) {
+    const SceneItem& it = L.first;
+    const Mat4& M = it.transform;
+    // Axes from the sample with the largest footprint: the first sample's are zero when size_over_life(0) = 0.
+    const Mat4& A = L.decalFootprint >= 0 ? L.decalAxes : M;
+    auto S = [](Vec3 v) { return Vec3(v.x, v.z, v.y); };
+    const Vec3 U = normalize(A.transformDir(Vec3(1, 0, 0))), V = normalize(A.transformDir(Vec3(0, 0, 1))), D = -normalize(A.transformDir(Vec3(0, 1, 0)));
+    const UeRotator rot = ueRotatorFromAxes(S(D), S(V), S(U));
+    const Vec3 c = M.transformPoint(Vec3(0));
+    const Vec3 ext = L.decalMax; // (w, depth, h) in metres
+    const SceneDecal& d = it.decal;
+    const SceneMaterial& m = it.material;
+    json j = json::object();
+    j["position_ue_cm"] = json::array({r4(c.x * 100.0f), r4(c.z * 100.0f), r4(c.y * 100.0f)});
+    j["rotation_ue"] = {{"pitch", rot.pitch}, {"yaw", rot.yaw}, {"roll", rot.roll}};
+    j["size_m"] = {{"width", r4(ext.x)}, {"height", r4(ext.z)}, {"depth", r4(ext.y)}};
+    j["decal_size_half_cm"] = json::array({r4(ext.y * 50.0f), r4(ext.z * 50.0f), r4(ext.x * 50.0f)});
+    j["niagara_decal_size_cm"] = json::array({r4(ext.y * 100.0f), r4(ext.z * 100.0f), r4(ext.x * 100.0f)});
+    j["sort_order"] = it.sortPriority;
+    j["fade_in_s"] = r4((float)(d.fadeIn / fps));
+    j["fade_out_s"] = r4((float)(d.fadeOut / fps));
+    j["affect_color"] = d.affectColor;
+    j["normal_strength"] = r4(d.normalStrength);
+    j["roughness"] = r4(d.roughness);
+    j["glow_color"] = r4j(m.emissionColor);
+    float glowMax = 0;
+    for (const json& e : L.emissive) glowMax = std::max(glowMax, e.get<float>());
+    j["glow_max"] = r4(glowMax);
+    j["erosion_mode"] = d.grow ? "grow" : "dissolve";
+    return j;
+}
+
+// Curves texture of a decal layer: row 0 = m.tint (RGB, opacity incl. fade), row 1 = (erosion threshold,
+// glow, footprint scale = size / largest size, 1). Same layout and resampling as curvesTexture.
+CurvesTexture decalCurvesTexture(const LayerAcc& L) {
+    LayerAcc D;
+    D.frames = L.frames;
+    D.particleColor = L.tint;
+    D.erosion = L.erosion;
+    D.frame = L.emissive;
+    D.size = L.size;
+    D.scale = L.scale;
+    return curvesTexture(D, false);
 }
 
 std::vector<std::string> niagaraSteps(const std::string& fxName, const json& layers, const json& lights, double fps) {
@@ -194,6 +345,33 @@ std::vector<std::string> niagaraSteps(const std::string& fxName, const json& lay
             line += L.value("render_mode", std::string("sprites")) == "mesh" ? "Mesh Renderer with the debris mesh; " : "Sprite Renderer";
             if (L.value("facing", std::string()) == "velocity") line += " (Facing Mode: Velocity Aligned, Alignment: Velocity Aligned)";
             line += "; ";
+        } else if (type == "decal") {
+            // Decal layers are placed, not spawned as sprites (docs/spec/24-decals.md §5.4): one complete line.
+            const json dj = L.value("decal", json::object());
+            const json pos = dj.value("position_ue_cm", json::array({0, 0, 0})), rot = dj.value("rotation_ue", json::object());
+            const json hs = dj.value("decal_size_half_cm", json::array({0, 0, 0})), ns = dj.value("niagara_decal_size_cm", json::array({0, 0, 0}));
+            char d[1400];
+            std::snprintf(d, sizeof(d),
+                          "%d. Decal '%s': material %s (Deferred Decal, plays from its own clock: StartTime / Loop / EffectTime). "
+                          "Decal Actor: place it at (%.1f, %.1f, %.1f) cm with rotation pitch %.2f, yaw %.2f, roll %.2f; Decal Size "
+                          "(%.1f, %.1f, %.1f) cm (half extents: depth, height, width); Sort Order %d; set the material parameters Loop = 0 "
+                          "and StartTime = the game time it appears (dynamic material instance), or animate EffectTime. The %.3f s fade in / "
+                          "%.3f s fade out are already in the material's curves: leave Fade In Duration / Fade Duration at 0 (they multiply "
+                          "DecalLifetimeOpacity on top). Niagara: add an emitter with a Decal Renderer (CPU sim: the Decal Renderer needs "
+                          "CPU simulation unless Source Mode = Emitter), spawn burst 1, lifetime %.3f s (Loop Delay %.3f s), "
+                          "Particles.DecalSize = (%.1f, %.1f, %.1f) cm (full size), Particles.DecalOrientation = the rotation above as a "
+                          "quaternion, Particles.Position = the location above; bind the material parameter EffectTime to "
+                          "Engine.System.Age (Decal Renderer Material Parameter Bindings) so the curves play with the system.",
+                          k - 1, L.value("name", std::string()).c_str(), mat.value("name", std::string()).c_str(),
+                          pos.size() > 0 ? pos[0].get<double>() : 0.0, pos.size() > 1 ? pos[1].get<double>() : 0.0,
+                          pos.size() > 2 ? pos[2].get<double>() : 0.0, rot.value("pitch", 0.0), rot.value("yaw", 0.0), rot.value("roll", 0.0),
+                          hs.size() > 0 ? hs[0].get<double>() : 0.0, hs.size() > 1 ? hs[1].get<double>() : 0.0, hs.size() > 2 ? hs[2].get<double>() : 0.0,
+                          dj.value("sort_order", 0), dj.value("fade_in_s", 0.0), dj.value("fade_out_s", 0.0), dur, start,
+                          ns.size() > 0 ? ns[0].get<double>() : 0.0, ns.size() > 1 ? ns[1].get<double>() : 0.0, ns.size() > 2 ? ns[2].get<double>() : 0.0);
+            s.push_back(d);
+            continue;
+        } else if (type == "ribbon" || type == "beam") {
+            line += ribbonNiagaraStep(L);
         } else if (type == "mesh") {
             std::snprintf(buf, sizeof(buf), "spawn burst 1 particle, lifetime %.3f s, Mesh Renderer with ", dur);
             line += buf;
@@ -258,6 +436,8 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     if (end < start) ctx.fail("end_frame is before start_frame");
     if ((end - start) / step > 20000) ctx.fail("too many frames to sample (more than 20000); raise frame_step");
     const double fps = ctx.fps();
+    const std::string target = ctx.s("material_target");
+    const bool standalone = target == "standalone" || target == "both";
     std::vector<LayerAcc> layers;
     std::map<std::string, size_t> layerIndex;
     std::vector<LightAcc> lights;
@@ -329,9 +509,9 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         json j = json::object();
         j["name"] = L.name;
         j["type"] = L.type;
-        j["kind"] = it.kind == SceneItemKind::Sprites ? "sprites" : "mesh";
+        j["kind"] = sceneItemKindName(it.kind);
         j["render_mode"] = L.type == "particles" ? (it.kind == SceneItemKind::Mesh ? "mesh" : "sprites") : L.type;
-        j["facing"] = facingName(it.facing);
+        j["facing"] = it.kind == SceneItemKind::Ribbons ? ribbonFacingName(it.ribbonFacing) : facingName(it.facing);
         j["stretch"] = r4(it.stretch);
         j["aspect"] = r4(it.aspect);
         j["sort_priority"] = it.sortPriority;
@@ -367,11 +547,53 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         ref("distortion", m.sources.distortion, (bool)m.distortionTexture);
         ref("sixway_positive", m.sources.sixWayPositive, (bool)m.sixWayPositive);
         ref("sixway_negative", m.sources.sixWayNegative, (bool)m.sixWayNegative);
+        if (L.type == "decal") {
+            j["decal"] = decalJson(L, fps);
+            ref("normal", m.sources.decalNormal, (bool)it.decal.normal);
+            ref("emissive", m.sources.decalEmissive, (bool)it.decal.emissive);
+        }
         j["textures"] = tex;
         if (L.type == "mesh" && !m.sources.geometry.empty()) j["mesh"] = resolveRef(g, m.sources.geometry, "mesh", unresolved);
         if (L.type == "particles") {
             if (!m.sources.geometry.empty()) j["points"] = resolveRef(g, m.sources.geometry, "points", unresolved);
             if (!m.sources.instanceMesh.empty()) j["mesh"] = resolveRef(g, m.sources.instanceMesh, "mesh", unresolved);
+        }
+        if (it.kind == SceneItemKind::Ribbons) {
+            j["ribbon"] = ribbonLayerJson(g, it, L.ribbon);
+            if (json b = bakedMeshRef(g, it.name); !b.is_null()) j["baked_mesh"] = b;
+            if (it.ribbon.source == "particles" && !m.sources.geometry.empty()) j["points"] = resolveRef(g, m.sources.geometry, "points", unresolved);
+        }
+        const bool decalLayer = L.type == "decal"; // a decal material always plays from its own clock (docs/spec/24 §5.1)
+        if (standalone || decalLayer) {
+            // The particle-free material reads the over-life curves from this texture (§5.4).
+            const CurvesTexture ct = decalLayer ? decalCurvesTexture(L) : curvesTexture(L, L.type == "mesh" || L.type == "ribbon" || L.type == "beam");
+            const std::string asset = "T_FX_" + fxName + "_" + sanitize(L.name) + "_Curves";
+            const std::string cpath = (std::filesystem::path(sink.directory) / (asset + ".exr")).string();
+            ImageWriteOptions wo;
+            wo.format = ImageFileFormat::EXR16;
+            wo.channels = 4;
+            std::string err;
+            if (!writeImageFile(cpath, ct.image, wo, &err)) ctx.fail("cannot write '" + cpath + "': " + err + " (check the export directory permissions)");
+            json tm = json::object();
+            tm["name"] = asset;
+            tm["node"] = ctx.node().name;
+            tm["width"] = ct.image.width;
+            tm["height"] = ct.image.height;
+            tm["format"] = "exr16";
+            tm["channels"] = 4;
+            tm["srgb"] = false;
+            tm["compression"] = "hdr";
+            tm["address"] = "clamp";
+            tm["mipmaps"] = false;
+            tm["role"] = "curves";
+            tm["layer"] = L.name;
+            sink.add(cpath, "texture", tm);
+            j["standalone"] = {{"curves", {{"asset", asset}, {"out_node", ctx.node().name}, {"role", "curves"}, {"exported", true}}},
+                               {"samples", ct.image.width},
+                               {"rows", decalLayer ? json::array({"tint RGB, opacity", "erosion_threshold, glow, scale, 1"})
+                                                   : json::array({"particle_color RGBA", "erosion_threshold, frame, scale, 1"})},
+                               {"size_ref_m", r4(ct.sizeRef)},
+                               {"scale", ct.scale}};
         }
         json meta = j; // the manifest copy has no curves
         json pos_ue = json::array();
@@ -379,6 +601,10 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         j["curves"] = {{"frames", L.frames}, {"life", L.life}, {"tint", L.tint}, {"emissive", L.emissive}, {"particle_color", L.particleColor}, {"frame", L.frame},
                        {"erosion_threshold", L.erosion}, {"uv_offset", L.uvOffset}, {"position", L.position}, {"position_ue_cm", pos_ue},
                        {"size", L.size}, {"count", L.count}, {"scale", L.scale}};
+        if (it.kind == SceneItemKind::Ribbons) {
+            const json rc = ribbonCurves(L.ribbon); // keep the temporary alive for the loop
+            for (auto it2 = rc.begin(); it2 != rc.end(); ++it2) j["curves"][it2.key()] = it2.value();
+        }
         jl.push_back(std::move(j));
         metaLayers.push_back(std::move(meta));
     }
@@ -409,6 +635,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     fx["frame_step"] = step;
     fx["frames_sampled"] = nFrames;
     fx["duration_seconds"] = r4((float)lastSeconds);
+    fx["material_target"] = target;
     fx["coordinates"] = "metres, right-handed, Y up (Unreal: x, z, y x 100 cm)";
     if (firstScene && firstScene->hasEnvironment) {
         const SceneEnvironment& e = firstScene->environment;
@@ -438,6 +665,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     meta["node"] = ctx.node().name;
     meta["effect"] = fxName;
     meta["duration_seconds"] = fx["duration_seconds"];
+    meta["material_target"] = target;
     meta["layers"] = metaLayers;
     meta["lights"] = metaLights;
     meta["niagara_steps"] = steps;
@@ -453,7 +681,9 @@ NodeTypeDef makeOutEffect() {
     d.description =
         "Writes FX_<name>.json describing a complete effect (every layer's type, timing, blend mode, the textures / meshes it uses by "
         "the asset names the other out.* nodes export, curves sampled per frame and material parameters) and adds it to the export "
-        "manifest; the generated Unreal import script builds one material per layer and prints how to assemble the Niagara system.";
+        "manifest; the generated Unreal import script builds one material per layer and prints how to assemble the Niagara system. "
+        "material_target = standalone / both also makes particle-free materials for meshes and planes. fx.decal layers get a "
+        "Deferred Decal material, their placement (decal{}: Unreal rotator, Decal Size, Sort Order) and a curves texture.";
     d.inputs = {sceneIn()};
     d.outputs = {sceneOut()};
     d.params = {
@@ -461,6 +691,10 @@ NodeTypeDef makeOutEffect() {
         P::Float("start_frame", 0).range(0, 240).expr("$FSTART").tip("First sampled frame (default: project start)."),
         P::Float("end_frame", 63).range(0, 240).expr("$FEND").tip("Last sampled frame (default: project end)."),
         P::Float("frame_step", 1).range(0.25, 8).minHard(0.001).tip("Frames between samples of the curves."),
+        P::Menu("material_target", {"particles", "standalone", "both"}, 0)
+            .tip("UE materials the import script makes per layer: particles = M_FX_<name>_<layer> for Niagara (ParticleSubUV, "
+                 "ParticleColor, Dynamic Parameter); standalone = M_FX_<name>_<layer>_Standalone that plays on any mesh or plane "
+                 "from its own clock, with the over-life curves baked into T_FX_<name>_<layer>_Curves.exr; both."),
     };
     d.cook = [](CookContext& ctx) { ctx.setOutput(ctx.input(0)); };
     d.exportFn = exportEffect;

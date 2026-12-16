@@ -1,0 +1,692 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Laser Beam (complete effect)",
+    "category": "Effect",
+    "description": "A laser / energy beam previewed as the finished effect: three fx.beam layers between the same two points - a thin white-hot core, a wide blue glow with streaks tiled along the beam and scrolling toward the target, and three flickering electric arcs - plus muzzle and impact glows, a blue impact light, bloom and ACES. The beam grows in, holds and collapses with size_over_life. Exports the glow texture and FX_LaserBeam.json with Dynamic Beam emitter steps (Beam Start / End in UE centimetres) and the materials."
+  },
+  "settings": {
+    "name": "LaserBeam",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 45,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "laser_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "energy_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Energy streaks along the beam (stretched along u), tiled and scrolled on the glow.",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "scale": 6,
+        "stretch": [
+          0.25,
+          1.0
+        ],
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "energy_tex",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Contrast for the streaks.",
+      "params": {
+        "in_black": 0.3,
+        "in_white": 0.85,
+        "gamma": 0.9,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "energy_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "across",
+      "type": "img.gradient",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Soft profile across the beam (0 at both edges, 1 in the middle).",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "mirror",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "glow_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Streaks x profile: the glow texture.",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "energy_tex",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "across",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "beam_core",
+      "type": "fx.beam",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "White-hot core: thin, almost straight, soft band (no texture). Grows in and collapses with size_over_life.",
+      "params": {
+        "start_frame": 2,
+        "duration": 40,
+        "start": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "end": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "points": 48,
+        "jitter_amplitude": 0.012,
+        "jitter_frequency": 3,
+        "jitter_speed": 6,
+        "width": 0.05,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 2.0,
+        "tint": [
+          0.7,
+          0.9,
+          1.0,
+          1.0
+        ],
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.3
+            },
+            {
+              "pos": 0.1,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "beam_glow",
+      "type": "fx.beam",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Wide blue glow with streaks tiled every 1.2 m and scrolling from the muzzle to the target.",
+      "params": {
+        "start_frame": 2,
+        "duration": 40,
+        "start": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "end": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "points": 48,
+        "jitter_amplitude": 0.03,
+        "jitter_frequency": 1.5,
+        "jitter_speed": 3,
+        "width": 0.45,
+        "uv_mode": "tile",
+        "tile_length": 1.2,
+        "uv_scroll": [
+          -3.0,
+          0.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 1.6,
+        "tint": [
+          0.05,
+          0.3,
+          1.0,
+          1.0
+        ],
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.8
+            },
+            {
+              "pos": 1,
+              "value": 0.8
+            }
+          ]
+        },
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.4
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.92,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "glow_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "arcs",
+      "type": "fx.beam",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Three electric arcs around the beam: a new jagged shape every 2 frames (flicker).",
+      "params": {
+        "start_frame": 4,
+        "duration": 36,
+        "start": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "end": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "points": 40,
+        "strands": 3,
+        "seed": 7,
+        "jitter_amplitude": 0.25,
+        "jitter_frequency": 9,
+        "jitter_mode": "flicker",
+        "flicker_rate": 2,
+        "width": 0.035,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 2.5,
+        "tint": [
+          0.3,
+          0.7,
+          1.0,
+          1.0
+        ],
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "muzzle",
+      "type": "fx.sprite",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Glow at the emitter.",
+      "params": {
+        "start_frame": 2,
+        "duration": 40,
+        "position": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "size": 0.5,
+        "blend": "additive",
+        "emissive": 0.8,
+        "tint": [
+          0.25,
+          0.6,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.06,
+              "value": 1.4
+            },
+            {
+              "pos": 0.15,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 9,
+      "name": "impact",
+      "type": "fx.sprite",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "Hot spot where the beam hits.",
+      "params": {
+        "start_frame": 3,
+        "duration": 39,
+        "position": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "size": 0.8,
+        "blend": "additive",
+        "emissive": 0.8,
+        "tint": [
+          0.3,
+          0.6,
+          1.0,
+          1.0
+        ],
+        "rotation_speed": 90,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "impact_light",
+      "type": "fx.light",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "Blue light at the impact.",
+      "params": {
+        "start_frame": 2,
+        "duration": 40,
+        "position": [
+          2.4,
+          1.0,
+          -0.3
+        ],
+        "color": [
+          0.45,
+          0.7,
+          1.0,
+          1
+        ],
+        "intensity": 8,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 11,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "Dark stage, camera from the side of the beam, bloom and ACES.",
+      "params": {
+        "background": [
+          0.01,
+          0.012,
+          0.02,
+          1
+        ],
+        "background_top": [
+          0.03,
+          0.04,
+          0.07,
+          1
+        ],
+        "ambient": [
+          0.08,
+          0.09,
+          0.12,
+          1
+        ],
+        "sun_intensity": 0.1,
+        "ground_color": [
+          0.09,
+          0.09,
+          0.1,
+          1
+        ],
+        "ground_size": 40,
+        "camera_target": [
+          0.1,
+          1.0,
+          -0.2
+        ],
+        "camera_yaw": 0,
+        "camera_pitch": 10,
+        "camera_distance": 8.0,
+        "bloom_intensity": 0.4
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "laser_fx",
+      "type": "fx.merge",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "The complete effect (display node).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "beam_glow",
+            "output": 0
+          },
+          {
+            "node": "beam_core",
+            "output": 0
+          },
+          {
+            "node": "arcs",
+            "output": 0
+          },
+          {
+            "node": "muzzle",
+            "output": 0
+          },
+          {
+            "node": "impact",
+            "output": 0
+          },
+          {
+            "node": "impact_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "glow_out",
+      "type": "out.texture",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "T_LaserGlow (glow texture).",
+      "params": {
+        "name": "LaserGlow",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "glow_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "laser_effect",
+      "type": "out.effect",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "FX_LaserBeam.json: Dynamic Beam emitter steps (Beam Start / End in UE cm) and the materials.",
+      "params": {
+        "name": "LaserBeam"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "laser_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

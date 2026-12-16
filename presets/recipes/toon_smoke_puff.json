@@ -1,0 +1,180 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Toon Smoke Puff",
+    "category": "Flipbook",
+    "description": "Anime-style (cel-shaded) one-shot smoke puff: vol.puffs grows a cluster of round, billowy puffs that drift, rise and break up with hard-edged erosion; img.rendervolume shading=toon renders it with three flat light/shadow bands (toon_ramp), hard alpha, a dark outline and inner lines where puffs overlap. Exported as a 4x4 SubUV atlas T_ToonPuff_SubUV4x4 drawn 'on twos' (frame_step 2, 256 px cells from a 2x render with supersample 2 for clean edges). Tweak puffs count/radius/billow for the shape, erode_start for when it dissolves, light_dir and toon_ramp for the shading, outline_width / inner_line_width (output pixels at 2x) for the lines, $SEED for a new take. In UE5 play it as a SubUV sprite in Niagara with Sub UV blending (frame interpolation) OFF so the cel steps and lines stay crisp, in a translucent material (or masked with opacity clip 0.5 for a pure cel look; alpha is already hard)."
+  },
+  "settings": {
+    "name": "ToonPuff",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 31,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "puff_render",
+  "nodes": [
+    {
+      "name": "puffs",
+      "type": "vol.puffs",
+      "comment": "One-shot cluster of 9 puffs over 30 frames. billow = bump size, erode_start = when the puffs break up (fraction of the life).",
+      "params": {
+        "resolution": 64,
+        "size": [
+          2.4,
+          2.4,
+          2.4
+        ],
+        "center": [
+          0.0,
+          1.1,
+          0.0
+        ],
+        "mode": "burst",
+        "count": 9,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "duration": 30.0,
+        "radius": 0.3,
+        "billow": 0.12,
+        "billow_frequency": 1.2,
+        "billow_octaves": 1,
+        "erode_start": 0.45,
+        "edge_softness": 0.05
+      },
+      "id": 1,
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "inputs": {}
+    },
+    {
+      "name": "puff_render",
+      "type": "img.rendervolume",
+      "comment": "Toon render at 2x the cell size (out.flipbook supersample 2). Lines are in output pixels: halve them for the cell.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 5.0,
+        "target": [
+          0.0,
+          1.1,
+          0.0
+        ],
+        "projection": "orthographic",
+        "ortho_height": 2.5,
+        "density_scale": 40.0,
+        "shadow_density": 0.25,
+        "light_dir": [
+          0.6,
+          -0.7,
+          -0.2
+        ],
+        "shading": "toon",
+        "toon_bands": 3,
+        "toon_smoothing": 3.0,
+        "opacity_mode": "hard",
+        "outline_width": 3.0,
+        "inner_line_width": 2.0,
+        "line_color": [
+          0.08,
+          0.05,
+          0.12,
+          1.0
+        ],
+        "toon_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.3,
+                0.33,
+                0.48,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                0.62,
+                0.64,
+                0.75,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "puffs",
+            "output": "density"
+          }
+        ]
+      },
+      "id": 2,
+      "pos": [
+        220.0,
+        0.0
+      ]
+    },
+    {
+      "name": "ToonPuff_out",
+      "type": "out.flipbook",
+      "params": {
+        "name": "ToonPuff",
+        "columns": 4,
+        "rows": 4,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 2.0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": false,
+        "address": "clamp",
+        "mipmaps": true,
+        "supersample": 2,
+        "edge_padding": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "puff_render",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "4x4 cells on twos (every other frame) = 32 frames; 256 px cells from the 512 px render.",
+      "id": 3,
+      "pos": [
+        440.0,
+        0.0
+      ]
+    }
+  ]
+}

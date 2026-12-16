@@ -173,6 +173,11 @@ ground the import.
     {"Vector fields for Niagara", R"MD(`vol.curlnoise`, `vol.vortex`, `vol.radial`, combined with `vol.combine` / `vol.math`, or the
 `velocity` output of `sim.smoke3d` -> `out.vectorfield` (.fga). Visualise with `geo.streamlines`.
 )MD"},
+    {"Real volumes for UE (Heterogeneous Volume)", R"MD(`sim.smoke3d` (density / temperature / flame / velocity) -> `out.vdb` -> UE Sparse Volume Texture +
+Heterogeneous Volume actor, instead of a flipbook. Start from the `explosion_vdb` recipe. Keep files small with
+`vol.resample`, a larger `clip_threshold` or `frame_step 2`; add detail with `vol.upres` first. Import details:
+guide topic `export`.
+)MD"},
     {"Destruction and vertex animation textures (VAT)", R"MD(`geo.voronoifracture` (box-like shapes) -> `geo.explode` (ballistic pieces, closed form: no simulation)
 -> `out.vat {mode: "rigid"}`.
 Colliding pieces: `geo.voronoifracture` -> `sim.rigidbody` (pieces collide with each other, the ground and
@@ -188,12 +193,46 @@ Deforming meshes with constant topology (waving, morphing: `geo.mountain` with a
 -> `img.normalmap` -> `out.flipbook`. Any mesh to a signed-distance volume: `vol.frommesh`; any volume back to
 a mesh: `geo.isosurface`.
 )MD"},
+    {"Toon / anime-style effects", R"MD(Cel-shaded smoke, explosions and fire: `vol.puffs` (round billowy puffs; `mode` burst = one-shot
+puff or explosion, stream = an exactly looping fire; the heat output goes to the renderer's temperature input) ->
+`img.rendervolume` with `shading: "toon"` (`toon_bands`, `toon_ramp`, `toon_emission_bands` with `emission_ramp`,
+`opacity_mode` hard, `outline_width`, `inner_line_width` for lines where puffs overlap, `rim_width`, `toon_smoothing`;
+`toon_output: "data"` gives the raw G-buffer: light, opacity, heat, depth) -> `out.flipbook` (`supersample` 2,
+`edge_padding`). Any image or flipbook, e.g. a 2D fire sim: `img.toon` (`bands`, `color_mode` ramp or tint, `alpha_mode`
+hard, outline, band lines, rim; `wrap` repeat keeps tiles seamless). Recipes: `toon_smoke_puff`, `toon_explosion_flipbook`,
+`anime_fire_loop`, `toon_stylize_fire2d`. In UE turn Sub UV frame blending off so the steps and lines stay crisp.
+)MD"},
     {"Previewing the complete effect", R"MD(Layer the exported pieces the way UE will show them: `fx.sprite` (billboards with a flipbook, erosion,
 `blend`), `fx.particles` (a particle sim as sprites or mesh instances), `fx.mesh` (an effect mesh with UV
-scroll, distortion, fresnel), `fx.light`; offset layers in time with `fx.timeshift`, combine them with
-`fx.merge`, add environment, bloom, tone mapping and camera with `fx.scene`. The viewport plays the scene;
+scroll, distortion, fresnel), `fx.light`, `fx.ribbon` (ribbons along curves, behind moving points with
+`source: trail`, swept by a 2-point blade line with `source: blade` for sword trails, or from ribbon-id particles;
+width / colour / alpha along the length and over the age, stretched or tiled scrolling UVs), `fx.beam` (lasers
+and electric arcs between two points with coherent jitter, strands, flicker and sag) and `fx.decal` (projected
+decals, see the next section). The `geometry` output of `fx.ribbon` / `fx.beam` is the ribbon baked to
+quads for `out.mesh` / `out.vat` (fixed topology with `resample_count`). Offset layers in time with
+`fx.timeshift`, combine them with `fx.merge`, add environment, bloom, tone mapping and camera with
+`fx.scene`. The viewport plays the scene;
 `img.renderscene` renders it to an image. `out.effect` writes `FX_<name>.json`, and the UE import script
 builds one `M_FX_<effect>_<layer>` material per layer from it (Niagara assembly steps are logged).
+Those materials use particle expressions (ParticleSubUV, ParticleColor, Dynamic Parameter), so they need
+Niagara. For use without particles set `out.effect {material_target: "standalone"}` (or `"both"`): each
+layer also gets `M_FX_<effect>_<layer>_Standalone`, which plays on any static mesh or plane from its own
+clock (parameters StartTime, Loop, EffectTime) and reads colour, erosion, flipbook frame and scale over
+life from a baked `T_FX_<effect>_<layer>_Curves.exr`. `out.flipbook {material_target: ...}` does the
+same for a single colour flipbook (`M_<name>_Standalone`).
+Ribbon / beam layers get Niagara Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara
+Ribbons (a soft band across the ribbon when untextured). Recipes: `sword_trail_complete`, `laser_beam_complete`.
+)MD"},
+    {"Decals (scorch, cracks, splatter, magic circles)", R"MD(Marks projected onto the ground and opaque meshes: `fx.decal`
+(inputs texture, normal, emissive, erosion; `position`, `normal`, `rotation`, `size`, `aspect`, `projection_depth`,
+`fade_in` / `fade_out`, `glow`, `erosion_mode: "dissolve" | "grow"`, `sort_priority`). Stamps: `img.scorch` (soot +
+embers), `img.cracks` (mask, height -> `img.normalmap`, growth for `erosion_mode: "grow"`, glow), `img.splatter`
+(mask + rounded height); pack colour + coverage with `img.channelpack` and export with
+`out.texture {address: "clamp"}` (normal maps: `role: "normal"`, `compression: "normalmap"`). Decals land only on
+the fx.scene ground and opaque `fx.mesh`, like UE. `out.effect` writes each decal's placement (`decal{}`: Unreal
+location / rotator / Decal Size / Sort Order) and a curves texture; the import script builds
+`M_FX_<effect>_<layer>` with Material Domain Deferred Decal and prints how to place it with a Decal Actor or a
+Niagara Decal Renderer (it spawns no actors). Recipe: `ground_impact_decals`.
 )MD"},
     {"Quality", R"MD(Fire and explosions: `sim.smoke3d {combustion: true}` with `source_fuel`, `burn_rate`, `heat_output`,
 `soot_output`, `advection: "maccormack"`; add small-scale detail with `vol.upres`. Rendering:
@@ -312,7 +351,8 @@ directory together with `export_manifest.json` and `import_to_unreal.py`.
 | `out.vat` | position / normal / rotation textures + SM_<name>_VAT.glb + .json + .ush | Vertex animation set |
 | `out.vectorfield` | VF_<name>.fga | Vector Field (Niagara "Sample Vector Field") |
 | `out.pointcache` | PC_<name>.hbjson | Houdini Niagara point cache |
-| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log |
+| `out.vdb` | VDB_<name>/VDB_<name>_0000.vdb ... (OpenVDB, half + zip) | Sparse Volume Texture (animated) + Volume material M_VDB_<name> for a Heterogeneous Volume actor |
+| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log; `material_target` standalone / both adds M_FX_<effect>_<layer>_Standalone + T_FX_<effect>_<layer>_Curves.exr; ribbon / beam layers get Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara Ribbons (a soft band across the ribbon when untextured); decal layers get Deferred Decal materials, a curves texture and their placement (no actors are spawned) |
 
 Texture settings that matter:
 - `srgb: true` only for colour; masks, flow maps, normal maps and other data use `srgb: false`.
@@ -323,6 +363,18 @@ Texture settings that matter:
   material blends as alpha composite, `emissive_scale` -> its EmissiveScale parameter. Crop
   (`fit_to_content`) and `timing: "adaptive"` need Niagara settings; the script writes the steps as
   `notes` into import_result.json.
+- Materials without particles: `material_target: "standalone"` or `"both"` on `out.flipbook` and
+  `out.effect` adds `*_Standalone` materials for static meshes and planes (no Niagara needed): they play
+  from StartTime (world seconds), Loop (1 = repeat, 0 = once) and EffectTime (>= 0 overrides the clock,
+  e.g. from Sequencer); sprite layers go on a plane of the size given in the material's notes.
+- Volumes (`out.vdb`): density (required), temperature, flame and velocity become OpenVDB grids, one file
+  per frame in their own folder (stale frames are removed). Density is normalised to max 1
+  (`density_scale` 0 = auto); the material's DensityScale undoes it. UE puts `density` in Attributes A as
+  8 bit (rename it with `density_name` for 16 bit) and the rest in Attributes B (manifest `svt_channels`).
+  The macOS editor cannot import .vdb: the script skips it there (VFXTOOL_VDB_IMPORT=1 forces it, 0 skips)
+  and still creates M_VDB_<name>; import the folder in a Windows or Linux editor. Place a Heterogeneous
+  Volume actor at the origin and set its material (the steps are in the log and in import_result.json
+  `steps`).
 
 Importing: in the Unreal Editor enable the "Python Editor Script Plugin", then run in the Output Log
 `py "<export dir>/import_to_unreal.py"`. Assets are created under the project's `ue_content_path`

@@ -4,7 +4,7 @@
   "recipe": {
     "title": "Explosion (complete effect)",
     "category": "Effect",
-    "description": "The whole explosion as it will look in the game, previewed in the tool: the baked smoke-sim fireball flipbook (blast_* nodes, 8x8 + motion vectors) on a sprite, an additive flash, a ground shock ring that expands and burns away with a glowing erosion edge, a fresnel / heat-haze shock dome, velocity-stretched sparks from a particle burst and a point-light flash lighting the ground, combined by explosion_fx with bloom and ACES (fx.scene env). Change timing with each layer's start_frame / duration, looks with tint / emissive / *_over_life ramps. Exports the flipbook, meshes, noise, spark point cache and FX_Explosion.json; the UE import script builds one material per layer and prints how to assemble the Niagara system. The fireball uses the same combustion simulation and heat-based fire rendering as the Explosion Flipbook recipe (blast_fuel multi-lobed fuel, blast_heat* heat field): white-yellow core, orange body, glowing cracks in dark smoke, fading out to an empty last cell."
+    "description": "The whole explosion as it will look in the game, previewed in the tool: the baked smoke-sim fireball flipbook (blast_* nodes, 8x8 + motion vectors) on a sprite, an additive flash, a ground shock ring that expands and burns away with a glowing erosion edge, a scorch mark and glowing ground cracks projected onto the ground as decals (fx.decal: img.scorch with cooling embers, img.cracks growing out with erosion grow and a normal map; UE Deferred Decal materials), a fresnel / heat-haze shock dome, velocity-stretched sparks from a particle burst and a point-light flash lighting the ground, combined by explosion_fx with bloom and ACES (fx.scene env). Change timing with each layer's start_frame / duration, looks with tint / emissive / *_over_life ramps. Exports the flipbook, meshes, noise, decal textures, spark point cache and FX_Explosion.json; the UE import script builds one material per layer and prints how to assemble the Niagara system. The fireball uses the same combustion simulation and heat-based fire rendering as the Explosion Flipbook recipe (blast_fuel multi-lobed fuel, blast_heat* heat field): white-yellow core, orange body, glowing cracks in dark smoke, fading out to an empty last cell."
   },
   "settings": {
     "name": "ExplosionComplete",
@@ -1060,6 +1060,14 @@
             "output": 0
           },
           {
+            "node": "scorch_decal",
+            "output": 0
+          },
+          {
+            "node": "crack_decal",
+            "output": 0
+          },
+          {
             "node": "fireball",
             "output": 0
           },
@@ -1190,6 +1198,510 @@
           {
             "node": "explosion_fx",
             "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 30,
+      "name": "scorch_tex",
+      "type": "img.scorch",
+      "pos": [
+        0.0,
+        640.0
+      ],
+      "comment": "Blast mark under the fireball: soot (darkness / coverage) and ember speckles.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "radius": 0.36,
+        "core": 0.3,
+        "rays": 32,
+        "ray_length": 0.45,
+        "embers": 0.8,
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 31,
+      "name": "scorch_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        640.0
+      ],
+      "comment": "Scorch colour: near-black soot (RGB) with the soot as coverage (A).",
+      "params": {
+        "r_default": 0.012,
+        "g_default": 0.01,
+        "b_default": 0.009
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "scorch_tex",
+            "output": "soot"
+          }
+        ]
+      }
+    },
+    {
+      "id": 32,
+      "name": "scorch_embers",
+      "type": "img.channelpack",
+      "pos": [
+        440.0,
+        640.0
+      ],
+      "comment": "Ember speckles: emissive multiplier of the scorch decal.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ],
+        "g": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ],
+        "b": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ]
+      }
+    },
+    {
+      "id": 33,
+      "name": "blast_cracks",
+      "type": "img.cracks",
+      "pos": [
+        660.0,
+        640.0
+      ],
+      "comment": "Ground cracks around the blast: mask, height, growth (erosion grow from the centre) and the lava glow core.",
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "pattern": "radial",
+        "radius": 0.46,
+        "cells": 12,
+        "crack_width": 0.012,
+        "branches": 2,
+        "glow_width": 0.5,
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 34,
+      "name": "crack_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        880.0,
+        640.0
+      ],
+      "comment": "Crack colour: dark rock (RGB), crack mask as coverage (A).",
+      "params": {
+        "r_default": 0.025,
+        "g_default": 0.018,
+        "b_default": 0.014
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "blast_cracks",
+            "output": "mask"
+          }
+        ]
+      }
+    },
+    {
+      "id": 35,
+      "name": "crack_nrm",
+      "type": "img.normalmap",
+      "pos": [
+        1100.0,
+        640.0
+      ],
+      "comment": "Normal map of the crack relief (DirectX).",
+      "params": {
+        "strength": 2.5,
+        "format": "directx"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "blast_cracks",
+            "output": "height"
+          }
+        ]
+      }
+    },
+    {
+      "id": 36,
+      "name": "crack_growth",
+      "type": "img.channelpack",
+      "pos": [
+        0.0,
+        800.0
+      ],
+      "comment": "Growth map (erosion texture of the crack decal).",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "blast_cracks",
+            "output": "growth"
+          }
+        ]
+      }
+    },
+    {
+      "id": 37,
+      "name": "crack_glow",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        800.0
+      ],
+      "comment": "Lava core: emissive multiplier of the crack decal.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "blast_cracks",
+            "output": "glow"
+          }
+        ],
+        "g": [
+          {
+            "node": "blast_cracks",
+            "output": "glow"
+          }
+        ],
+        "b": [
+          {
+            "node": "blast_cracks",
+            "output": "glow"
+          }
+        ]
+      }
+    },
+    {
+      "id": 38,
+      "name": "scorch_decal",
+      "type": "fx.decal",
+      "pos": [
+        440.0,
+        800.0
+      ],
+      "comment": "Scorch mark on the ground (UE: Deferred Decal); the embers cool over the first half of the life.",
+      "params": {
+        "start_frame": 2,
+        "duration": 61,
+        "size": 10.0,
+        "rotation": 20,
+        "projection_depth": 1.5,
+        "fade_in": 3,
+        "fade_out": 6,
+        "glow": 6,
+        "glow_color": [
+          1.0,
+          0.28,
+          0.05,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.15,
+              "value": 0.7
+            },
+            {
+              "pos": 0.6,
+              "value": 0.08
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 0
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 39,
+      "name": "crack_decal",
+      "type": "fx.decal",
+      "pos": [
+        660.0,
+        800.0
+      ],
+      "comment": "Glowing cracks that run out from the blast (erosion grow on the growth map) and cool down.",
+      "params": {
+        "start_frame": 2,
+        "duration": 61,
+        "size": 7.0,
+        "rotation": -15,
+        "projection_depth": 1.5,
+        "fade_in": 0,
+        "fade_out": 8,
+        "normal_strength": 1.5,
+        "roughness": 0.85,
+        "glow": 5.0,
+        "glow_color": [
+          1.0,
+          0.22,
+          0.03,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.3,
+              "value": 0.9
+            },
+            {
+              "pos": 0.65,
+              "value": 0.12
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "erosion_mode": "grow",
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.25,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.03,
+        "edge_color": [
+          5.0,
+          2.2,
+          0.5,
+          1.0
+        ],
+        "edge_width": 0.05,
+        "sort_priority": 1
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ],
+        "normal": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "crack_glow",
+            "output": "image"
+          }
+        ],
+        "erosion": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 40,
+      "name": "scorch_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        800.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionScorch",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 41,
+      "name": "embers_out",
+      "type": "out.texture",
+      "pos": [
+        1100.0,
+        800.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionEmbers",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 42,
+      "name": "crack_color_out",
+      "type": "out.texture",
+      "pos": [
+        0.0,
+        960.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionCracks",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 43,
+      "name": "crack_nrm_out",
+      "type": "out.texture",
+      "pos": [
+        220.0,
+        960.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionCracksN",
+        "address": "clamp",
+        "role": "normal",
+        "srgb": false,
+        "compression": "normalmap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 44,
+      "name": "crack_growth_out",
+      "type": "out.texture",
+      "pos": [
+        440.0,
+        960.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionCracksGrowth",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 45,
+      "name": "crack_glow_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        960.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ExplosionCracksGlow",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_glow",
+            "output": "image"
           }
         ]
       }

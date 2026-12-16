@@ -32,6 +32,8 @@ enum class SceneBlend : uint8_t {
 enum class SceneItemKind : uint8_t {
     Mesh = 0, // closed polygons of `geometry` (fan-triangulated); polylines and loose points are ignored
     Sprites,  // one quad per point of `geometry` (every point, whether or not it is used by a primitive)
+    Ribbons,  // one camera/normal/side-facing strip per polyline of geometry (docs/spec/23-ribbons.md §3)
+    Decal,    // unit box [-0.5,0.5]^3 (transform) projected onto opaque receivers (docs/spec/24-decals.md §4); geometry unused
 };
 
 enum class SpriteFacing : uint8_t {
@@ -40,10 +42,30 @@ enum class SpriteFacing : uint8_t {
     Horizontal, // lies flat on the ground plane (normal +Y), rotated about +Y by "spriterot"
 };
 
+// How a Ribbons item turns its polylines into strips (docs/spec/23-ribbons.md §3, UE ENiagaraRibbonFacingMode).
+enum class RibbonFacing : uint8_t {
+    Camera = 0, // faces the camera (UE Screen)
+    Normal,     // faces the per-point "N" attribute (UE Custom: RibbonFacing = facing vector)
+    Side,       // the per-point "side" attribute is the width direction (UE Custom Side Vector)
+};
+
 // Upstream node names of the inputs a layer was built from (export only): out.effect matches them
 // against the out.* nodes of the graph to name the exported textures / meshes a material uses.
 struct SceneSourceRefs {
     std::string texture, motionVectors, erosion, distortion, sixWayPositive, sixWayNegative, geometry, instanceMesh;
+    std::string decalNormal, decalEmissive;
+};
+
+// Decal-only material terms (docs/spec/24-decals.md §3.4 / §4). The base colour / alpha come from
+// SceneMaterial::texture * tint, the glow from emissionColor * emissive, erosion as for other items.
+struct SceneDecal {
+    ImagePtr normal;            // tangent-space normal map (DirectX: +G = +v), null = surface normal unchanged
+    ImagePtr emissive;          // RGB multiplier of the glow, null = 1
+    float normalStrength = 1.0f;
+    bool affectColor = true;    // false: the decal only changes the normal / adds glow
+    float roughness = -1.0f;    // export only (< 0: not written)
+    float fadeIn = 0, fadeOut = 0; // export only: frames (UE DecalComponent FadeInDuration / FadeDuration)
+    bool grow = false;          // export only: erosion_mode grow (threshold = 1 - ramp)
 };
 
 // A VFX material in the vocabulary of an Unreal translucent / additive material.
@@ -76,6 +98,7 @@ struct SceneMaterial {
     float erosionSoftness = 0.05f;
     Vec4 edgeColor{0, 0, 0, 0};
     float edgeWidth = 0.0f;
+    bool edgeHard = false; // toon: the edge band is solid ((e - th) < edgeWidth) instead of fading out
     Vec2 erosionUvOffset{0, 0}, erosionUvScale{1, 1};
     Vec2 erosionUvScroll{0, 0}; // export only
 
@@ -99,9 +122,20 @@ struct SceneMaterial {
     SceneSourceRefs sources; // export only
 };
 
+// Ribbon / beam layer description for out.effect (export only; docs/spec/23-ribbons.md §5).
+struct SceneRibbonInfo {
+    std::string source;  // curves | trail | blade | particles | beam
+    std::string uvMode;  // stretch | tile | per_segment
+    float tileLength = 1, maxAge = 0, spawnRate = 0, maxLength = 0, bladeLength = 0;
+    int subdivisions = 0, ribbons = 0;
+    bool hasHead = false;
+    Vec3 head{0}, side{0}; // item-local head position and side vector of the first ribbon
+    Vec3 beamStart{0}, beamEnd{0};
+};
+
 struct SceneItem {
     std::string name;      // the layer's node name (shown in summaries, FX_<name>.json layer name)
-    std::string layerType; // export only: "sprite" | "particles" | "mesh" | "" (other producers)
+    std::string layerType; // export only: "sprite" | "particles" | "mesh" | "ribbon" | "beam" | "decal" | "" (other producers)
     SceneItemKind kind = SceneItemKind::Mesh;
     // Mesh: polygons with P, N, uv, Cd, Alpha. Sprites: points with P, pscale, Cd, Alpha, v, spriterot, frame.
     GeometryPtr geometry;
@@ -113,7 +147,23 @@ struct SceneItem {
     float aspect = 1.0f;    // sprite height / width (Camera, Horizontal) or width / length (Velocity)
     int sortPriority = 0;   // translucent items with a higher priority draw later (on top)
     float life = -1.0f;     // export only: normalised layer life at this frame (-1 = not a timed layer)
+    // Ribbons: polylines with P, width (full width, m), ribbonu, Cd, Alpha, N, side, twist (degrees).
+    RibbonFacing ribbonFacing = RibbonFacing::Camera;
+    SceneRibbonInfo ribbon; // export only
+    // Decal: the item has no geometry; transform maps the unit box [-0.5,0.5]^3 to the world (+X = u,
+    // +Z = v, -Y = projection direction). material.texture / tint / erosion / emissionColor / emissive apply.
+    SceneDecal decal;
 };
+
+// Name of an item kind in summaries and FX_<name>.json ("kind").
+inline const char* sceneItemKindName(SceneItemKind k) {
+    switch (k) {
+        case SceneItemKind::Sprites: return "sprites";
+        case SceneItemKind::Ribbons: return "ribbons";
+        case SceneItemKind::Decal: return "decal";
+        default: return "mesh";
+    }
+}
 
 struct SceneLight {
     enum class Type : uint8_t { Directional = 0, Point };

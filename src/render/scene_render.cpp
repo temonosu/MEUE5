@@ -5,6 +5,7 @@
 //  1. setup        (parallel per item block) mesh triangles and sprite quads -> world-space vertices with
 //                  P, N, uv, colour; clipped against near / far / guard band, projected, edge functions
 //                  set up. Each screen triangle ("prim") carries its item, texture LODs and sort key.
+//                  Ribbon quads come from core/ribbon.h (docs/spec/23-ribbons.md §3), shared with the GPU.
 //  2. order        opaque prims in submission order; translucent prims sorted by (sortPriority asc,
 //                  view depth desc, submission index asc). Prims are binned to 32 x 32 tiles in order.
 //  3. opaque pass  (parallel per tile) depth-tested, alpha-tested (0.5) shading into an HDR premultiplied
@@ -17,8 +18,10 @@
 //  7. post         exposure -> bloom (threshold, Gaussian) -> tone map on straight colour -> straight alpha.
 // Every tile is owned by one task, so the result is bit-identical for any thread count.
 #include "core/parallel.h"
+#include "core/ribbon.h"
 #include "render/render.h"
 #include "render/render_internal.h"
+#include "render/scene_decal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -36,6 +39,10 @@ constexpr float kDefaultPscale = 0.05f;
 
 inline bool finite3(Vec3 p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z); }
 inline bool finite4(const Vec4& p) { return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) && std::isfinite(p.w); }
+
+// Erosion edge band for `d` = e - threshold (>= 0 where the texel survives) and edge width `w` > 0:
+// soft fades the edge colour out across w, hard (toon dissolve) is a solid band d < w.
+inline float erosionEdgeBand(float d, float w, bool hard) { return hard ? (d < w ? 1.0f : 0.0f) : (1.0f - saturate(d / w)); }
 
 using Clock = std::chrono::steady_clock;
 inline double msSince(Clock::time_point t0) { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
@@ -241,12 +248,26 @@ struct ItemC {
     Tex base, mv, ero, dist, sixP, sixN;
     bool sprite = false, sixWay = false, translucent = false;
     int cols = 1, rows = 1;
+    bool ribbon = false;
 };
 
 struct Frag {
     Vec3 p, n;
     Vec2 uv;
     Vec4 col;
+};
+
+// G-buffer terms of an opaque fragment for the decal pass (docs/spec/24-decals.md §4.1).
+struct ShadeGb {
+    Vec3 albedo{0};    // base.rgb * tint.rgb * vc (before lighting)
+    Vec3 n{0, 1, 0};   // the normal shade() used (back faces flipped)
+    float flag = 0.5f; // 1: lit, not six-way; 0.5: other opaque
+};
+
+// A decal of the frame with its textures (CPU mip chains).
+struct DecalC {
+    DecalSetup s;
+    Tex base, nrm, emis, ero;
 };
 
 class SceneRenderer {
@@ -259,13 +280,16 @@ private:
     void setupItems();
     void setupMesh(int idx, std::vector<Prim>& out);
     void setupSprites(int idx, std::vector<Prim>& out);
+    void setupRibbons(int idx, std::vector<Prim>& out);
     void emitPoly(const ItemC& ic, int idx, SV* poly, int n, float depth, float frame, bool cull, std::vector<Prim>& out) const;
     void order();
     void opaqueTile(int tile);
     void translucentTile(int tile);
     void drawGrid();
-    bool shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& c, float& a, Vec2& nview) const;
+    bool shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& c, float& a, Vec2& nview, ShadeGb* gb = nullptr) const;
     Vec3 lighting(Vec3 p, Vec3 n) const;
+    void setupDecalsCpu();
+    void decalTile(int tile);
     std::shared_ptr<Image> resolveAndPost();
 
     const Scene& s_;
@@ -287,6 +311,10 @@ private:
     std::vector<size_t> fragCount_;
     Vec4 bgFlat_;
     size_t spriteCount_ = 0;
+    // Decals (docs/spec/24-decals.md §4): G-buffer of the opaque pass, only allocated when decals exist.
+    std::vector<DecalC> decals_;
+    std::vector<Vec4> gAlb_; // (albedo, flag); flag 0 = no opaque surface
+    std::vector<Vec3> gNrm_, gPos_;
 };
 
 void SceneRenderer::setupView() {
@@ -351,6 +379,7 @@ void SceneRenderer::setupItems() {
         c.item = &it;
         c.m = &it.material;
         c.sprite = it.kind == SceneItemKind::Sprites;
+        c.ribbon = it.kind == SceneItemKind::Ribbons;
         c.base.mips = mipsFor(it.material.texture);
         c.mv.mips = mipsFor(it.material.motionVectors);
         c.ero.mips = mipsFor(it.material.erosionTexture);
@@ -626,6 +655,38 @@ void SceneRenderer::setupSprites(int idx, std::vector<Prim>& out) {
     }
 }
 
+// Ribbon quads (core/ribbon.h, docs/spec/23-ribbons.md §3): two-sided, mesh shading rules, per-quad sort depth.
+void SceneRenderer::setupRibbons(int idx, std::vector<Prim>& out) {
+    const ItemC& ic = items_[(size_t)idx];
+    const SceneItem& it = *ic.item;
+    std::vector<RibbonQuad> quads;
+    buildRibbonQuads(it, RibbonView{cam_.pos, cam_.fwd, ortho_}, quads);
+    constexpr size_t kBlock = 1024;
+    const size_t nq = quads.size(), nb = (nq + kBlock - 1) / kBlock;
+    std::vector<std::vector<Prim>> blocks(nb);
+    parallelFor(0, (int64_t)nb, 1, [&](int64_t b0, int64_t b1) {
+        for (int64_t blk = b0; blk < b1; ++blk) {
+            std::vector<Prim>& bo = blocks[(size_t)blk];
+            for (size_t i = (size_t)blk * kBlock; i < std::min(nq, (size_t)(blk + 1) * kBlock); ++i) {
+                const RibbonQuad& q = quads[i];
+                SV poly[16];
+                bool good = true;
+                for (int k = 0; k < 4; ++k) {
+                    poly[k].p = q.v[k].p;
+                    poly[k].c = vp_.transform(Vec4(q.v[k].p, 1.0f));
+                    poly[k].n = q.v[k].n;
+                    poly[k].uv = q.v[k].uv;
+                    poly[k].col = q.v[k].col;
+                    good = good && finite4(poly[k].c) && finite4(poly[k].col);
+                }
+                if (!good || !std::isfinite(q.depth)) continue;
+                emitPoly(ic, idx, poly, 4, q.depth, it.material.frame, false, bo);
+            }
+        }
+    });
+    for (auto& b : blocks) out.insert(out.end(), b.begin(), b.end());
+}
+
 void SceneRenderer::order() {
     for (size_t i = 0; i < prims_.size(); ++i) (items_[(size_t)prims_[i].item].translucent ? trans_ : opaque_).push_back((int32_t)i);
     std::sort(trans_.begin(), trans_.end(), [&](int32_t a, int32_t b) {
@@ -670,7 +731,7 @@ Vec3 SceneRenderer::lighting(Vec3 p, Vec3 n) const {
 
 // Material evaluation (docs/spec/19 §4.4). Returns false when the fragment contributes nothing.
 // `c` is the straight (not premultiplied) linear colour, `a` the alpha before depth fade.
-bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& c, float& a, Vec2& nview) const {
+bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& c, float& a, Vec2& nview, ShadeGb* gb) const {
     const SceneMaterial& m = *ic.m;
     const bool sprite = ic.sprite;
     // Distortion.
@@ -720,9 +781,15 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
         } else if (sprite) {
             const float d = 2.0f * length(f.uv - Vec2(0.5f, 0.5f));
             base.w = smoothstep(1.0f, 0.5f, d); // soft disc: solid core, smooth falloff to the edge
+        } else if (ic.ribbon) {
+            base.w = smoothstep(1.0f, 0.5f, std::abs(2.0f * f.uv.y - 1.0f)); // soft band across the ribbon (raw v)
         }
         c = base.xyz() * m.tint.xyz() * vc;
         a = base.w * m.tint.w * va;
+        if (gb) {
+            gb->albedo = c;
+            gb->flag = m.lit ? 1.0f : 0.5f;
+        }
         if (m.lit) c = c * lighting(f.p, n);
         else c = c * m.emissive;
     }
@@ -732,7 +799,7 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
         const float th = m.erosionThreshold;
         const float mask = m.erosionSoftness > 0.0f ? smoothstep(th, th + m.erosionSoftness, e) : (e >= th ? 1.0f : 0.0f);
         a *= mask;
-        if (m.edgeWidth > 0.0f && mask > 0.0f) c += m.edgeColor.xyz() * ((1.0f - saturate((e - th) / m.edgeWidth)) * mask);
+        if (m.edgeWidth > 0.0f && mask > 0.0f) c += m.edgeColor.xyz() * (erosionEdgeBand(e - th, m.edgeWidth, m.edgeHard) * mask);
     }
     // Fresnel.
     if (m.fresnelPower > 0.0f && m.fresnelStrength != 0.0f) {
@@ -743,11 +810,13 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
     }
     if (m.refraction > 0.0f) {
         if (sprite) nview = ic.dist.ok() ? Vec2((dtex.x - 0.5f) * 2.0f, (dtex.y - 0.5f) * 2.0f) : Vec2(2.0f * f.uv.x - 1.0f, 1.0f - 2.0f * f.uv.y);
+        else if (ic.ribbon && ic.dist.ok()) nview = Vec2((dtex.x - 0.5f) * 2.0f, (dtex.y - 0.5f) * 2.0f);
         else nview = Vec2(dot(n, cam_.right), dot(n, cam_.up));
     }
     if (!(a > 0.0f) && m.blend != SceneBlend::Premultiplied) return false;
     if (!finite3(c) || !std::isfinite(a)) return false;
     a = std::min(a, 1.0f);
+    if (gb) gb->n = n;
     return true;
 }
 
@@ -767,10 +836,16 @@ void SceneRenderer::opaqueTile(int tile) {
             Vec3 c;
             float a;
             Vec2 nv;
-            if (!shade(ic, pr, f, c, a, nv)) return;
+            ShadeGb gb;
+            if (!shade(ic, pr, f, c, a, nv, decals_.empty() ? nullptr : &gb)) return;
             if (a < 0.5f) return; // alpha test (UE Masked, clip value 0.5)
             acc_[idx] = Vec4(c, 1.0f);
             depth_[idx] = d;
+            if (!decals_.empty()) {
+                gAlb_[idx] = Vec4(gb.albedo, gb.flag);
+                gNrm_[idx] = gb.n;
+                gPos_[idx] = f.p;
+            }
         });
     }
 }
@@ -971,16 +1046,101 @@ std::shared_ptr<Image> SceneRenderer::resolveAndPost() {
     return out;
 }
 
+// ------------------------------------------------------------------------------------------------ decals
+
+void SceneRenderer::setupDecalsCpu() {
+    decals_.clear();
+    for (const DecalSetup& s : setupDecals(s_, vp_, W_, H_)) {
+        DecalC d;
+        d.s = s;
+        d.base.mips = mipsFor(s.item->material.texture);
+        d.nrm.mips = mipsFor(s.item->decal.normal);
+        d.emis.mips = mipsFor(s.item->decal.emissive);
+        d.ero.mips = mipsFor(s.item->material.erosionTexture);
+        decals_.push_back(std::move(d));
+    }
+}
+
+// Decal pass of one tile (docs/spec/24-decals.md §4.3): blends the decals' albedo / normal over the
+// G-buffer in order, adds their emissive and relights the pixel with the difference.
+void SceneRenderer::decalTile(int tile) {
+    const int tx = tile % tilesX_, ty = tile / tilesX_;
+    const int x0 = tx * kTile, y0 = ty * kTile;
+    const int x1 = std::min(W_, x0 + kTile), y1 = std::min(H_, y0 + kTile);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            const size_t idx = (size_t)y * W_ + x;
+            const Vec4 g = gAlb_[idx];
+            if (!(g.w > 0.0f)) continue;
+            const Vec3 p = gPos_[idx];
+            Vec4 DA(0, 0, 0, 1), DN(0, 0, 0, 1);
+            Vec3 E(0);
+            bool hit = false;
+            for (const DecalC& d : decals_) {
+                const Vec3 q = d.s.worldToBox.transformPoint(p);
+                if (!(std::abs(q.x) <= 0.5f && std::abs(q.y) <= 0.5f && std::abs(q.z) <= 0.5f)) continue;
+                const SceneItem& it = *d.s.item;
+                const SceneMaterial& m = it.material;
+                const Vec2 uv(q.x + 0.5f, q.z + 0.5f);
+                const float fz = decalDepthFade(0.5f - q.y);
+                Vec4 s(1, 1, 1, 1);
+                if (d.base.ok()) s = d.base.sample(uv, d.s.lod[0], WrapMode::Clamp);
+                else s.w = smoothstep(1.0f, 0.5f, 2.0f * length(uv - Vec2(0.5f, 0.5f)));
+                float mk = 1.0f, band = 0.0f;
+                if (d.ero.ok() && m.erosionThreshold > 0.0f) {
+                    const float e = d.ero.sample(uv * m.erosionUvScale + m.erosionUvOffset, d.s.lod[3], WrapMode::Repeat).x;
+                    const float th = m.erosionThreshold;
+                    mk = m.erosionSoftness > 0.0f ? smoothstep(th, th + m.erosionSoftness, e) : (e >= th ? 1.0f : 0.0f);
+                    band = m.edgeWidth > 0.0f ? erosionEdgeBand(e - th, m.edgeWidth, m.edgeHard) * mk : 0.0f;
+                }
+                const float a = saturate(s.w * m.tint.w * fz * mk);
+                if (!(a > 0.0f)) continue;
+                hit = true;
+                if (it.decal.affectColor) {
+                    const Vec3 rgb = s.xyz() * m.tint.xyz() * a + DA.xyz() * (1.0f - a);
+                    DA = Vec4(rgb, DA.w * (1.0f - a));
+                }
+                if (d.nrm.ok()) {
+                    Vec3 t = d.nrm.sample(uv, d.s.lod[1], WrapMode::Clamp).xyz() * 2.0f - Vec3(1.0f);
+                    t.x *= it.decal.normalStrength;
+                    t.y *= it.decal.normalStrength;
+                    const Vec3 nd = normalize(d.s.U * t.x + d.s.V * t.y - d.s.D * t.z);
+                    DN = Vec4(nd * a + DN.xyz() * (1.0f - a), DN.w * (1.0f - a));
+                }
+                Vec3 em = m.emissionColor * m.emissive;
+                if (d.emis.ok()) em = em * d.emis.sample(uv, d.s.lod[2], WrapMode::Clamp).xyz();
+                E += (em + m.edgeColor.xyz() * band) * a;
+            }
+            if (!hit) continue;
+            Vec3 delta = E;
+            if (g.w > 0.75f) {
+                const Vec3 A = g.xyz(), n = gNrm_[idx];
+                const Vec3 A2 = A * DA.w + DA.xyz();
+                Vec3 n2 = n;
+                if (DN.w < 1.0f) { // a normal map hit this pixel
+                    n2 = n * DN.w + DN.xyz();
+                    const float l2 = length(n2);
+                    n2 = l2 > 0.0f && std::isfinite(l2) ? n2 / l2 : n;
+                }
+                delta = A2 * lighting(p, n2) - A * lighting(p, n) + E;
+            }
+            if (!finite3(delta)) continue;
+            acc_[idx] = Vec4(acc_[idx].xyz() + delta, acc_[idx].w);
+        }
+}
+
 std::shared_ptr<Image> SceneRenderer::run() {
     const auto t0 = Clock::now();
     setupView();
     setupItems();
+    setupDecalsCpu();
     // Items in order: ground first, then the scene's items (submission order = item order).
     std::vector<std::vector<Prim>> perItem(items_.size());
     for (size_t i = 0; i < items_.size(); ++i) {
         const SceneItem& it = *items_[i].item;
         if (!it.geometry) continue;
         if (it.kind == SceneItemKind::Sprites) setupSprites((int)i, perItem[i]);
+        else if (it.kind == SceneItemKind::Ribbons) setupRibbons((int)i, perItem[i]);
         else setupMesh((int)i, perItem[i]);
     }
     size_t total = 0;
@@ -1005,10 +1165,20 @@ std::shared_ptr<Image> SceneRenderer::run() {
         std::fill(acc_.begin() + (ptrdiff_t)y * W_, acc_.begin() + (ptrdiff_t)(y + 1) * W_, pm);
     }
     depth_.assign(n, std::numeric_limits<float>::infinity());
+    if (!decals_.empty()) {
+        gAlb_.assign(n, Vec4(0));
+        gNrm_.assign(n, Vec3(0, 1, 0));
+        gPos_.assign(n, Vec3(0));
+    }
     const int64_t nTiles = (int64_t)tilesX_ * tilesY_;
     parallelFor(0, nTiles, 1, [&](int64_t b, int64_t e) {
         for (int64_t t = b; t < e; ++t) opaqueTile((int)t);
     });
+    if (!decals_.empty()) {
+        parallelFor(0, nTiles, 1, [&](int64_t b, int64_t e) {
+            for (int64_t t = b; t < e; ++t) decalTile((int)t);
+        });
+    }
     drawGrid();
     const double opaqueMs = msSince(t1);
 
@@ -1044,6 +1214,13 @@ std::shared_ptr<Image> SceneRenderer::run() {
 BBox sceneRenderBounds(const Scene& scene) {
     BBox box;
     for (const SceneItem& item : scene.items) {
+        if (isDecal(item)) { // the footprint (docs/spec/24-decals.md §4.2); the decal has no geometry
+            Vec3 c[4];
+            decalFootprint(item, c);
+            for (const Vec3& p : c)
+                if (finite3(p)) box.expand(p);
+            continue;
+        }
         if (!item.geometry) continue;
         const Geometry& g = *item.geometry;
         if (item.kind == SceneItemKind::Sprites) {
@@ -1061,6 +1238,12 @@ BBox sceneRenderBounds(const Scene& scene) {
                 if (!std::isfinite(r) || r < 0) r = 0;
                 box.expand(p - Vec3(r));
                 box.expand(p + Vec3(r));
+            }
+        } else if (item.kind == SceneItemKind::Ribbons) {
+            const BBox rb = ribbonBounds(item);
+            if (rb.valid()) {
+                box.expand(rb.min);
+                box.expand(rb.max);
             }
         } else {
             const BBox b = geometryRenderBounds(g, false);

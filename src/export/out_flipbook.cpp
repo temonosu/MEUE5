@@ -95,6 +95,7 @@ void exportFlipbook(CookContext& ctx, ExportSink& sink) {
     flipbook::describe(post, bake, subUv);
     meta["sub_uv"] = subUv;
     if (emissiveScale != 1) meta["emissive_scale"] = emissiveScale;
+    if (ctx.s("material_target") != "particles") meta["material_target"] = ctx.s("material_target"); // default: manifest unchanged
 
     if (ctx.b("motion_vectors")) {
         // Flow from each cell to the next (the last cell wraps to the first only when looping).
@@ -206,6 +207,9 @@ NodeTypeDef makeOutFlipbook() {
         P::Menu("mv_quality", {"standard", "high"}, 0).tip("Motion-vector estimation: standard (original single-warp flow) or high (blurred pyramid, 3 warps per level, median filtering, flow extended into transparent texels; about 3x slower)."),
         P::Bool("mv_auto_strength", false).tip("Choose mv_max_displacement automatically (99.5th percentile of the motion); the value used is written to the manifest."),
         P::Float("emissive_scale", 1).range(0, 16).hardRange(0, 65504).tip("RGB is divided by this before writing so HDR emission (values above 1) fits 8-bit formats; multiply by the manifest's emissive_scale in the material. 0 = automatic (brightest value)."),
+        P::Menu("material_target", {"particles", "standalone", "both"}, 0)
+            .tip("UE material the import script makes for a colour flipbook: particles = M_<name> for Niagara sprites (ParticleSubUV, "
+                 "ParticleColor); standalone = M_<name>_Standalone that plays the atlas from its own clock on any mesh or plane; both."),
     };
     flipbook::appendPostParams(d.params);
     d.cook = [](CookContext& ctx) { ctx.setOutput(ctx.input(0)); };

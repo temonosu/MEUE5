@@ -1,0 +1,907 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Ground impact decals (complete effect)",
+    "category": "Effect",
+    "description": "Projected decals on the ground after an impact, previewed in the tool and exported as UE Deferred Decal materials: glowing lava cracks that run out from the impact point (img.cracks growth map + fx.decal erosion grow, a hot front from edge_color, a normal map from the crack height) and then cool, a scorch mark whose ember speckles fade (img.scorch), a dark liquid splat with a wet normal map landing beside it (img.splatter), an additive flash and a point light that shows the normal maps. fx.decal layers project onto the fx.scene ground (and opaque fx.mesh) only, like UE decals. Export: the decal textures (address clamp), FX_GroundImpact.json with each decal's placement (Unreal rotator, Decal Size, Sort Order) and a curves texture; the import script builds the decal materials and prints how to place them with a Decal Actor or a Niagara Decal Renderer (it spawns no actors)."
+  },
+  "settings": {
+    "name": "GroundImpactDecals",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 95,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "impact_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "crack_gen",
+      "type": "img.cracks",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Impact cracks: mask (coverage), height (-> normal map), growth (fx.decal erosion grow: the cracks run out from the centre), glow (lava core).",
+      "params": {
+        "width": 1024,
+        "height": 1024,
+        "pattern": "radial",
+        "radius": 0.46,
+        "cells": 11,
+        "crack_width": 0.014,
+        "branches": 2,
+        "glow_width": 0.5,
+        "seed": 3
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "crack_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Crack colour: charred dark rock (RGB) with the crack mask as coverage (A).",
+      "params": {
+        "r_default": 0.025,
+        "g_default": 0.018,
+        "b_default": 0.014,
+        "a_source": "luminance"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "crack_gen",
+            "output": "mask"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "crack_nrm",
+      "type": "img.normalmap",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Normal map of the crack relief (DirectX, as UE).",
+      "params": {
+        "strength": 2.5,
+        "format": "directx"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_gen",
+            "output": "height"
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "crack_growth",
+      "type": "img.channelpack",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Growth map in R (its own node so out.effect finds the exported texture).",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "crack_gen",
+            "output": "growth"
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "crack_glow",
+      "type": "img.channelpack",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Lava core as the decal's emissive multiplier.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "crack_gen",
+            "output": "glow"
+          }
+        ],
+        "g": [
+          {
+            "node": "crack_gen",
+            "output": "glow"
+          }
+        ],
+        "b": [
+          {
+            "node": "crack_gen",
+            "output": "glow"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "scorch_gen",
+      "type": "img.scorch",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Blast mark: soot (darkness / coverage) and ember speckles.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "radius": 0.36,
+        "core": 0.32,
+        "rays": 30,
+        "embers": 0.8,
+        "seed": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 7,
+      "name": "scorch_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Scorch colour: near-black soot (RGB), soot as coverage (A).",
+      "params": {
+        "r_default": 0.012,
+        "g_default": 0.01,
+        "b_default": 0.009
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "scorch_gen",
+            "output": "soot"
+          }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "name": "scorch_embers",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Ember speckles as the scorch decal's emissive multiplier.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "scorch_gen",
+            "output": "embers"
+          }
+        ],
+        "g": [
+          {
+            "node": "scorch_gen",
+            "output": "embers"
+          }
+        ],
+        "b": [
+          {
+            "node": "scorch_gen",
+            "output": "embers"
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "splat_gen",
+      "type": "img.splatter",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "Paint / blood splat thrown to the side: mask and rounded height.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "size": 0.16,
+        "droplets": 90,
+        "streaks": 14,
+        "directionality": 0.7,
+        "direction": -20,
+        "spread": 0.42,
+        "seed": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "splat_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "Dark red liquid (RGB) with the splat mask as coverage (A).",
+      "params": {
+        "r_default": 0.05,
+        "g_default": 0.004,
+        "b_default": 0.006
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "splat_gen",
+            "output": "mask"
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "splat_nrm",
+      "type": "img.normalmap",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "Wet bulge of the liquid as a normal map.",
+      "params": {
+        "strength": 3,
+        "format": "directx",
+        "wrap": "black"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "splat_gen",
+            "output": "height"
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "scorch_decal",
+      "type": "fx.decal",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Scorch mark under everything; its embers cool down over the first half of the life.",
+      "params": {
+        "start_frame": 2,
+        "duration": 92,
+        "size": 5.2,
+        "rotation": 15,
+        "projection_depth": 1.0,
+        "fade_in": 2,
+        "fade_out": 20,
+        "glow": 6,
+        "glow_color": [
+          1.0,
+          0.28,
+          0.05,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.12,
+              "value": 0.7
+            },
+            {
+              "pos": 0.5,
+              "value": 0.08
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 0
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "crack_decal",
+      "type": "fx.decal",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "Glowing lava cracks that run out from the impact (erosion grow on the growth map, a hot front from edge_color), then cool.",
+      "params": {
+        "start_frame": 3,
+        "duration": 90,
+        "size": 3.4,
+        "rotation": -10,
+        "projection_depth": 1.0,
+        "fade_in": 0,
+        "fade_out": 20,
+        "normal_strength": 1.5,
+        "roughness": 0.85,
+        "glow": 3.5,
+        "glow_color": [
+          1.0,
+          0.22,
+          0.03,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.25,
+              "value": 0.9
+            },
+            {
+              "pos": 0.55,
+              "value": 0.12
+            },
+            {
+              "pos": 0.8,
+              "value": 0.02
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "erosion_mode": "grow",
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.03,
+        "edge_color": [
+          5.0,
+          2.2,
+          0.5,
+          1.0
+        ],
+        "edge_width": 0.05,
+        "sort_priority": 1
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ],
+        "normal": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "crack_glow",
+            "output": "image"
+          }
+        ],
+        "erosion": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "splat_decal",
+      "type": "fx.decal",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Dark liquid splat with a wet normal map, landing a moment later beside the impact.",
+      "params": {
+        "start_frame": 10,
+        "duration": 84,
+        "position": [
+          1.5,
+          0,
+          0.9
+        ],
+        "size": 2.4,
+        "rotation": 35,
+        "projection_depth": 0.8,
+        "fade_in": 3,
+        "fade_out": 15,
+        "normal_strength": 1.0,
+        "roughness": 0.15,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.85
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "sort_priority": 2
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "splat_rgba",
+            "output": "image"
+          }
+        ],
+        "normal": [
+          {
+            "node": "splat_nrm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "flash",
+      "type": "fx.sprite",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Impact flash (soft disc, additive).",
+      "params": {
+        "start_frame": 0,
+        "duration": 8,
+        "position": [
+          0,
+          0.9,
+          0
+        ],
+        "size": 2.2,
+        "blend": "additive",
+        "emissive": 2,
+        "depth_fade": 0.6,
+        "tint": [
+          1.0,
+          0.75,
+          0.45,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "sort_priority": 3
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "impact_light",
+      "type": "fx.light",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "Flash light: shows the crack and splat normal maps while it lasts.",
+      "params": {
+        "start_frame": 0,
+        "duration": 40,
+        "type": "point",
+        "position": [
+          0,
+          1.2,
+          0
+        ],
+        "color": [
+          1.0,
+          0.55,
+          0.25,
+          1.0
+        ],
+        "intensity": 12,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.2,
+              "value": 0.45
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 7
+      },
+      "inputs": {}
+    },
+    {
+      "id": 17,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        880.0,
+        320.0
+      ],
+      "comment": "Environment: a light ground to receive the decals, a camera looking down at the impact, bloom + ACES.",
+      "params": {
+        "camera_target": [
+          0.5,
+          0,
+          0.35
+        ],
+        "camera_yaw": 20,
+        "camera_pitch": 55,
+        "camera_distance": 6.2,
+        "camera_fov": 40,
+        "ground_size": 20,
+        "ground_color": [
+          0.24,
+          0.23,
+          0.21,
+          1.0
+        ],
+        "ambient": [
+          0.22,
+          0.23,
+          0.27,
+          1
+        ],
+        "sun_intensity": 0.7,
+        "sun_direction": [
+          -0.5,
+          -0.8,
+          -0.3
+        ],
+        "bloom_intensity": 0.5,
+        "bloom_threshold": 1.0,
+        "bloom_radius": 0.02
+      },
+      "inputs": {}
+    },
+    {
+      "id": 18,
+      "name": "impact_fx",
+      "type": "fx.merge",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "The complete ground impact: view this node (viewport / render_preview).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "scorch_decal",
+            "output": 0
+          },
+          {
+            "node": "crack_decal",
+            "output": 0
+          },
+          {
+            "node": "splat_decal",
+            "output": 0
+          },
+          {
+            "node": "flash",
+            "output": 0
+          },
+          {
+            "node": "impact_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "name": "crack_color_out",
+      "type": "out.texture",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactCracks",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "crack_nrm_out",
+      "type": "out.texture",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactCracksN",
+        "address": "clamp",
+        "role": "normal",
+        "srgb": false,
+        "compression": "normalmap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "name": "crack_growth_out",
+      "type": "out.texture",
+      "pos": [
+        440.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactCracksGrowth",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "crack_glow_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactCracksGlow",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_glow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "name": "scorch_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactScorch",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "name": "embers_out",
+      "type": "out.texture",
+      "pos": [
+        1100.0,
+        480.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactEmbers",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "name": "splat_out",
+      "type": "out.texture",
+      "pos": [
+        0.0,
+        640.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactSplat",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "splat_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 26,
+      "name": "splat_nrm_out",
+      "type": "out.texture",
+      "pos": [
+        220.0,
+        640.0
+      ],
+      "comment": "",
+      "params": {
+        "name": "ImpactSplatN",
+        "address": "clamp",
+        "role": "normal",
+        "srgb": false,
+        "compression": "normalmap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "splat_nrm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 27,
+      "name": "impact_effect",
+      "type": "out.effect",
+      "pos": [
+        440.0,
+        640.0
+      ],
+      "comment": "FX_GroundImpact.json: three Deferred Decal materials (placement and Niagara Decal Renderer steps in niagara_steps), the flash and the light.",
+      "params": {
+        "name": "GroundImpact"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "impact_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

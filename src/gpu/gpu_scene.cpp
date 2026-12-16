@@ -2,8 +2,8 @@
 // is src/render/scene_render.cpp and this file mirrors it step by step. Spec of this implementation and its
 // tolerances: docs/spec/18-gpu-renderer.md §5.
 //
-//  1. setup (CPU, same code path as the reference): camera, ground item, lights; mesh triangles and sprite
-//     quads -> world-space vertices, clipped (near / far / 8x guard band), projected to internal pixels, with
+//  1. setup (CPU, same code path as the reference): camera, ground item, lights; mesh triangles, sprite quads
+//     and ribbon quads (core/ribbon.h, shared with the CPU) -> world-space vertices, clipped (near / far / 8x guard band), projected to internal pixels, with
 //     per-primitive texture LODs, flipbook frame, front flag and sort depth. Translucent primitives are sorted
 //     by (sortPriority, view depth desc, submission index) exactly as on the CPU.
 //  2. opaque pass (GPU): triangles in submission order, perspective-correct varyings (clip w), hardware depth
@@ -20,8 +20,10 @@
 
 #if defined(VFX_GPU_HAS_GL)
 #include "core/parallel.h"
+#include "core/ribbon.h"
 #include "core/scene.h"
 #include "render/render_internal.h"
+#include "render/scene_decal.h"
 
 #include <algorithm>
 #include <chrono>
@@ -110,6 +112,7 @@ struct ItemC {
     Tex base, mv, ero, dist, sixP, sixN;
     bool sprite = false, sixWay = false, translucent = false;
     int cols = 1, rows = 1;
+    bool ribbon = false;
 };
 
 struct LightC {
@@ -163,12 +166,13 @@ uniform ivec4 uHas;   // base, mv, erosion, distortion
 uniform ivec4 uLevels; // mip levels: base (six-way: positive), mv, erosion, distortion
 uniform int uSixNLevels;
 uniform int uSixWay, uSprite, uLit, uUseVC, uBlend, uCols, uRows, uFrameBlend;
+uniform int uRibbon;
 uniform vec4 uTint;
 uniform float uEmissive, uMvScale;
 uniform vec4 uUv;     // scale.xy, offset.xy
 uniform vec4 uEroUv;
 uniform vec4 uDistUv;
-uniform vec4 uEro;    // threshold, softness, edge width, 0
+uniform vec4 uEro;    // threshold, softness, edge width, hard edge (1/0)
 uniform vec3 uEdgeColor, uEmissionColor, uAmbient;
 uniform float uDistStrength, uFresPow, uFresStr, uDepthFade, uRefr, uRefrScale;
 uniform int uNumLights;
@@ -253,6 +257,11 @@ vec3 lighting(vec3 p, vec3 n) {
 }
 vec3 safeNormalize(vec3 v) { float l = length(v); return l > 0.0 ? v / l : vec3(0.0); }
 
+// G-buffer terms for the decal pass (docs/spec/24-decals.md §4.1), set by shade().
+vec3 gAlbedo = vec3(0.0);
+vec3 gNormal = vec3(0.0, 1.0, 0.0);
+float gRecv = 0.5;
+
 // Returns false when the fragment contributes nothing.
 bool shade(out vec3 c, out float a, out vec2 nview) {
     nview = vec2(0.0);
@@ -300,9 +309,13 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
         } else if (sprite) {
             float d = 2.0 * length(vUv - vec2(0.5));
             base.w = smoothstepC(1.0, 0.5, d);
+        } else if (uRibbon != 0) {
+            base.w = smoothstepC(1.0, 0.5, abs(2.0 * vUv.y - 1.0));
         }
         c = base.xyz * uTint.xyz * vc;
         a = base.w * uTint.w * va;
+        gAlbedo = c;
+        gRecv = uLit != 0 ? 1.0 : 0.5;
         if (uLit != 0) c = c * lighting(vP, n);
         else c = c * uEmissive;
     }
@@ -311,7 +324,8 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
         float th = uEro.x;
         float mask = uEro.y > 0.0 ? smoothstepC(th, th + uEro.y, e) : (e >= th ? 1.0 : 0.0);
         a *= mask;
-        if (uEro.z > 0.0 && mask > 0.0) c += uEdgeColor * ((1.0 - sat((e - th) / uEro.z)) * mask);
+        float band = uEro.w > 0.5 ? ((e - th) < uEro.z ? 1.0 : 0.0) : (1.0 - sat((e - th) / uEro.z));
+        if (uEro.z > 0.0 && mask > 0.0) c += uEdgeColor * (band * mask);
     }
     if (uFresPow > 0.0 && uFresStr != 0.0) {
         vec3 V = uOrtho != 0 ? -uFwd : safeNormalize(uCamPos - vP);
@@ -321,11 +335,13 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
     }
     if (uRefr > 0.0) {
         if (sprite) nview = uHas.w != 0 ? vec2((dtex.x - 0.5) * 2.0, (dtex.y - 0.5) * 2.0) : vec2(2.0 * vUv.x - 1.0, 1.0 - 2.0 * vUv.y);
+        else if (uRibbon != 0 && uHas.w != 0) nview = vec2((dtex.x - 0.5) * 2.0, (dtex.y - 0.5) * 2.0);
         else nview = vec2(dot(n, uRight), dot(n, uUp));
     }
     if (!(a > 0.0) && uBlend != 3) return false;
     if (any(isnan(c)) || any(isinf(c)) || isnan(a) || isinf(a)) return false;
     a = min(a, 1.0);
+    gNormal = n;
     return true;
 }
 )";
@@ -341,6 +357,157 @@ void main() {
     if (a < 0.5) discard; // alpha test (UE Masked)
     oCol = vec4(c, 1.0);
     oVd = vec4(vVd);
+}
+)";
+
+// Opaque pass with the decal G-buffer (docs/spec/24-decals.md §4.1).
+const char* kOpaqueGbFSMain = R"(
+uniform float uDepthK;
+layout(location = 0) out vec4 oCol;
+layout(location = 1) out vec4 oVd;
+layout(location = 2) out vec4 oAlb;
+layout(location = 3) out vec4 oNrm;
+layout(location = 4) out vec4 oPos;
+void main() {
+    gl_FragDepth = clamp(vVd * uDepthK, 0.0, 1.0);
+    vec3 c; float a; vec2 nv;
+    if (!shade(c, a, nv)) discard;
+    if (a < 0.5) discard;
+    oCol = vec4(c, 1.0);
+    oVd = vec4(vVd);
+    oAlb = vec4(gAlbedo, gRecv);
+    oNrm = vec4(gNormal, 0.0);
+    oPos = vec4(vP, 1.0);
+}
+)";
+
+// Shared by the decal shaders: the CPU's Image::sample on a mip level and the scene lighting.
+const char* kDecalHelpers = R"(#version 410 core
+float sat(float x) { return clamp(x, 0.0, 1.0); }
+float smoothstepC(float e0, float e1, float x) {
+    if (e0 == e1) return x < e0 ? 0.0 : 1.0;
+    float t = sat((x - e0) / (e1 - e0));
+    return t * t * (3.0 - 2.0 * t);
+}
+int wrapI(int v, int p) { int r = v % p; return r < 0 ? r + p : r; }
+vec4 fetchT(sampler2D s, int lod, ivec2 size, int x, int y, bool rep) {
+    if (rep) { x = wrapI(x, size.x); y = wrapI(y, size.y); }
+    else { x = clamp(x, 0, size.x - 1); y = clamp(y, 0, size.y - 1); }
+    return texelFetch(s, ivec2(x, y), lod);
+}
+vec4 sampleT(sampler2D s, int levels, vec2 uv, int lod, bool rep) {
+    lod = clamp(lod, 0, levels - 1);
+    ivec2 size = textureSize(s, lod);
+    float fx = uv.x * float(size.x) - 0.5, fy = uv.y * float(size.y) - 0.5;
+    float x0f = floor(fx), y0f = floor(fy);
+    int x0 = int(x0f), y0 = int(y0f);
+    float tx = fx - x0f, ty = fy - y0f;
+    vec4 a = fetchT(s, lod, size, x0, y0, rep), b = fetchT(s, lod, size, x0 + 1, y0, rep);
+    vec4 c = fetchT(s, lod, size, x0, y0 + 1, rep), d = fetchT(s, lod, size, x0 + 1, y0 + 1, rep);
+    return mix(mix(a, b, tx), mix(c, d, tx), ty);
+}
+uniform vec3 uAmbient;
+uniform int uNumLights;
+uniform vec4 uLP[32];
+uniform vec4 uLL[32];
+uniform vec4 uLR[32];
+vec3 lighting(vec3 p, vec3 n) {
+    vec3 sum = uAmbient;
+    for (int i = 0; i < uNumLights; ++i) {
+        vec3 L = uLL[i].xyz;
+        float att = 1.0;
+        if (uLP[i].w > 0.5) {
+            vec3 d = uLP[i].xyz - p;
+            float dist = length(d);
+            if (dist <= 1e-6) continue;
+            L = d / dist;
+            float f = 1.0 - sat(dist / uLR[i].w);
+            att = f * f;
+        }
+        sum += uLR[i].xyz * (att * max(0.0, dot(n, L)));
+    }
+    return sum;
+}
+)";
+
+// One decal over the DBuffer (docs/spec/24-decals.md §4.3 steps 1-8); blending does the lerps.
+const char* kDecalFS = R"(
+uniform sampler2D uGAlb, uGPos, uDBase, uDNrm, uDEmis, uDEro;
+uniform ivec4 uDHas;   // base, normal, emissive, erosion
+uniform ivec4 uDLev;   // mip levels
+uniform ivec4 uDLod;   // mip level used
+uniform mat4 uW2B;
+uniform vec3 uU, uV, uD;
+uniform vec4 uTint;
+uniform vec3 uGlow;    // emissionColor * emissive
+uniform vec4 uEro;     // threshold, softness, edge width, hard edge (1/0)
+uniform vec4 uEroUv;   // scale.xy, offset.xy
+uniform vec3 uEdgeColor;
+uniform int uAffect;
+uniform float uNStr;
+layout(location = 0) out vec4 oA;
+layout(location = 1) out vec4 oN;
+layout(location = 2) out vec4 oE;
+void main() {
+    ivec2 pc = ivec2(gl_FragCoord.xy);
+    if (!(texelFetch(uGAlb, pc, 0).w > 0.0)) discard;
+    vec3 p = texelFetch(uGPos, pc, 0).xyz;
+    vec3 q = (uW2B * vec4(p, 1.0)).xyz;
+    if (!(abs(q.x) <= 0.5 && abs(q.y) <= 0.5 && abs(q.z) <= 0.5)) discard;
+    vec2 uv = vec2(q.x + 0.5, q.z + 0.5);
+    float fz = sat(4.0 - 4.0 * abs(2.0 * (0.5 - q.y) - 1.0));
+    vec4 s = vec4(1.0);
+    if (uDHas.x != 0) s = sampleT(uDBase, uDLev.x, uv, uDLod.x, false);
+    else s.w = smoothstepC(1.0, 0.5, 2.0 * length(uv - vec2(0.5)));
+    float mk = 1.0, band = 0.0;
+    if (uDHas.w != 0 && uEro.x > 0.0) {
+        float e = sampleT(uDEro, uDLev.w, uv * uEroUv.xy + uEroUv.zw, uDLod.w, true).x;
+        float th = uEro.x;
+        mk = uEro.y > 0.0 ? smoothstepC(th, th + uEro.y, e) : (e >= th ? 1.0 : 0.0);
+        float eb = uEro.w > 0.5 ? ((e - th) < uEro.z ? 1.0 : 0.0) : (1.0 - sat((e - th) / uEro.z));
+        band = uEro.z > 0.0 ? eb * mk : 0.0;
+    }
+    float a = sat(s.w * uTint.w * fz * mk);
+    if (!(a > 0.0)) discard;
+    oA = uAffect != 0 ? vec4(s.xyz * uTint.xyz * a, a) : vec4(0.0);
+    oN = vec4(0.0);
+    if (uDHas.y != 0) {
+        vec3 t = sampleT(uDNrm, uDLev.y, uv, uDLod.y, false).xyz * 2.0 - 1.0;
+        t.xy *= uNStr;
+        vec3 nd = normalize(t.x * uU + t.y * uV - t.z * uD);
+        oN = vec4(nd * a, a);
+    }
+    vec3 em = uGlow;
+    if (uDHas.z != 0) em *= sampleT(uDEmis, uDLev.z, uv, uDLod.z, false).xyz;
+    oE = vec4((em + uEdgeColor * band) * a, 1.0);
+}
+)";
+
+// Relight with the decal result: acc.rgb += A' L(p, n') - A L(p, n) + E (lit) or E (other opaque).
+const char* kDecalRelightFS = R"(
+uniform sampler2D uGAlb, uGNrm, uGPos, uDA, uDN, uDE;
+out vec4 oCol;
+void main() {
+    ivec2 pc = ivec2(gl_FragCoord.xy);
+    vec4 g = texelFetch(uGAlb, pc, 0);
+    if (!(g.w > 0.0)) discard;
+    vec4 de = texelFetch(uDE, pc, 0);
+    if (!(de.w > 0.0)) discard;
+    vec3 delta = de.xyz;
+    if (g.w > 0.75) {
+        vec3 A = g.xyz, n = texelFetch(uGNrm, pc, 0).xyz, p = texelFetch(uGPos, pc, 0).xyz;
+        vec4 da = texelFetch(uDA, pc, 0), dn = texelFetch(uDN, pc, 0);
+        vec3 A2 = A * da.w + da.xyz;
+        vec3 n2 = n;
+        if (dn.w < 1.0) {
+            n2 = n * dn.w + dn.xyz;
+            float l2 = length(n2);
+            n2 = (l2 > 0.0 && !isinf(l2)) ? n2 / l2 : n;
+        }
+        delta = A2 * lighting(p, n2) - A * lighting(p, n) + de.xyz;
+    }
+    if (any(isnan(delta)) || any(isinf(delta))) discard;
+    oCol = vec4(delta, 0.0);
 }
 )";
 
@@ -510,11 +677,13 @@ private:
     void setupItems();
     void setupMesh(int idx, std::vector<Prim>& out);
     void setupSprites(int idx, std::vector<Prim>& out);
+    void setupRibbons(int idx, std::vector<Prim>& out);
     void emitPoly(const ItemC& ic, int idx, SV* poly, int n, float depth, float frame, bool cull, std::vector<Prim>& out) const;
     void gridPoints(std::vector<float>& pts) const;
     void setCommonUniforms(const Uniforms& U) const;
     void setItemUniforms(const Uniforms& U, const ItemC& ic) const;
     void drawPrims(const std::vector<int32_t>& order, GLuint prog);
+    void drawDecals(const RenderTarget& acc, GLuint gAlb, GLuint gNrm, GLuint gPos);
 
     Resources& res_;
     const Scene& s_;
@@ -530,6 +699,7 @@ private:
     std::vector<Prim> prims_;
     size_t spriteCount_ = 0;
     GLuint dummy_ = 0; // bound to unused sampler units (the driver complains about texture 0 on active samplers)
+    std::vector<DecalSetup> decals_; // docs/spec/24-decals.md §4.2
 };
 
 void SceneGl::setupView() {
@@ -606,6 +776,7 @@ void SceneGl::setupItems() {
         c.item = &it;
         c.m = &it.material;
         c.sprite = it.kind == SceneItemKind::Sprites;
+        c.ribbon = it.kind == SceneItemKind::Ribbons;
         c.base = tex(it.material.texture);
         c.mv = tex(it.material.motionVectors);
         c.ero = tex(it.material.erosionTexture);
@@ -878,6 +1049,38 @@ void SceneGl::setupSprites(int idx, std::vector<Prim>& out) {
     }
 }
 
+// Ribbon quads: the CPU's SceneRenderer::setupRibbons (same shared expansion, core/ribbon.h).
+void SceneGl::setupRibbons(int idx, std::vector<Prim>& out) {
+    const ItemC& ic = items_[(size_t)idx];
+    const SceneItem& it = *ic.item;
+    std::vector<RibbonQuad> quads;
+    buildRibbonQuads(it, RibbonView{cam_.pos, cam_.fwd, ortho_}, quads);
+    constexpr size_t kBlock = 1024;
+    const size_t nq = quads.size(), nb = (nq + kBlock - 1) / kBlock;
+    std::vector<std::vector<Prim>> blocks(nb);
+    parallelFor(0, (int64_t)nb, 1, [&](int64_t b0, int64_t b1) {
+        for (int64_t blk = b0; blk < b1; ++blk) {
+            std::vector<Prim>& bo = blocks[(size_t)blk];
+            for (size_t i = (size_t)blk * kBlock; i < std::min(nq, (size_t)(blk + 1) * kBlock); ++i) {
+                const RibbonQuad& q = quads[i];
+                SV poly[16];
+                bool good = true;
+                for (int k = 0; k < 4; ++k) {
+                    poly[k].p = q.v[k].p;
+                    poly[k].c = vp_.transform(Vec4(q.v[k].p, 1.0f));
+                    poly[k].n = q.v[k].n;
+                    poly[k].uv = q.v[k].uv;
+                    poly[k].col = q.v[k].col;
+                    good = good && finite4(poly[k].c) && finite4(poly[k].col);
+                }
+                if (!good || !std::isfinite(q.depth)) continue;
+                emitPoly(ic, idx, poly, 4, q.depth, it.material.frame, false, bo);
+            }
+        }
+    });
+    for (auto& b : blocks) out.insert(out.end(), b.begin(), b.end());
+}
+
 // The CPU's grid DDA (SceneRenderer::drawGrid) without the depth test: x, y, view depth, 0, colour.
 void SceneGl::gridPoints(std::vector<float>& pts) const {
     if (!o_.showGrid) return;
@@ -960,6 +1163,7 @@ void SceneGl::setItemUniforms(const Uniforms& U, const ItemC& ic) const {
     U.i("uSixNLevels", std::max(1, ic.sixN.levels));
     U.i("uSixWay", ic.sixWay ? 1 : 0);
     U.i("uSprite", ic.sprite ? 1 : 0);
+    U.i("uRibbon", ic.ribbon ? 1 : 0);
     U.i("uLit", m.lit ? 1 : 0);
     U.i("uUseVC", m.useVertexColor ? 1 : 0);
     U.i("uBlend", (int)m.blend);
@@ -972,7 +1176,7 @@ void SceneGl::setItemUniforms(const Uniforms& U, const ItemC& ic) const {
     U.v4("uUv", Vec4(m.uvScale.x, m.uvScale.y, m.uvOffset.x, m.uvOffset.y));
     U.v4("uEroUv", Vec4(m.erosionUvScale.x, m.erosionUvScale.y, m.erosionUvOffset.x, m.erosionUvOffset.y));
     U.v4("uDistUv", Vec4(m.distortionUvScale.x, m.distortionUvScale.y, m.distortionUvOffset.x, m.distortionUvOffset.y));
-    U.v4("uEro", Vec4(m.erosionThreshold, m.erosionSoftness, m.edgeWidth, 0));
+    U.v4("uEro", Vec4(m.erosionThreshold, m.erosionSoftness, m.edgeWidth, m.edgeHard ? 1.0f : 0.0f));
     U.v3("uEdgeColor", m.edgeColor.xyz());
     U.v3("uEmissionColor", m.emissionColor);
     U.f("uDistStrength", m.distortionStrength);
@@ -1042,15 +1246,107 @@ struct Fbo {
     Fbo& operator=(const Fbo&) = delete;
 };
 
+// Decal pass (docs/spec/24-decals.md §4.3, §4.5): each decal is blended into the DBuffer with a fullscreen
+// triangle, then the accumulator is relit with the difference.
+void SceneGl::drawDecals(const RenderTarget& acc, GLuint gAlb, GLuint gNrm, GLuint gPos) {
+    const GLuint dbA = res_.target(kSlotSceneDbA, W_, H_, GL_RGBA32F, false).color;
+    const GLuint dbN = res_.target(kSlotSceneDbN, W_, H_, GL_RGBA32F, false).color;
+    const GLuint dbE = res_.target(kSlotSceneDbE, W_, H_, GL_RGBA32F, false).color;
+    Fbo dbFbo({dbA, dbN, dbE}, 0);
+    const GLfloat one[4] = {0, 0, 0, 1}, zero[4] = {0, 0, 0, 0};
+    glClearBufferfv(GL_COLOR, 0, one);
+    glClearBufferfv(GL_COLOR, 1, one);
+    glClearBufferfv(GL_COLOR, 2, zero);
+    glBindVertexArray(res_.vao());
+    const GLuint pd = res_.program("scene-decal", kPostVS, (std::string(kDecalHelpers) + kDecalFS).c_str());
+    glUseProgram(pd);
+    const Uniforms U{pd};
+    const char* names[6] = {"uGAlb", "uGPos", "uDBase", "uDNrm", "uDEmis", "uDEro"};
+    for (int i = 0; i < 6; ++i) U.i(names[i], i);
+    auto bind = [&](int unit, GLuint tex) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, tex ? tex : dummy_);
+    };
+    // Upload every decal texture before binding anything: an upload binds to the active unit.
+    struct DecalTex {
+        GLuint tex[4] = {0, 0, 0, 0};
+        int has[4] = {0, 0, 0, 0}, lev[4] = {1, 1, 1, 1};
+    };
+    std::vector<DecalTex> dtex(decals_.size());
+    for (size_t i = 0; i < decals_.size(); ++i) {
+        const SceneItem& it = *decals_[i].item;
+        const ImagePtr imgs[4] = {it.material.texture, it.decal.normal, it.decal.emissive, it.material.erosionTexture};
+        for (int k = 0; k < 4; ++k)
+            if (imgs[k] && !imgs[k]->empty()) {
+                DecalTex& t = dtex[i];
+                t.tex[k] = res_.imageMipTexture(imgs[k], t.lev[k]);
+                t.has[k] = 1;
+                t.lev[k] = std::max(1, t.lev[k]);
+            }
+    }
+    bind(0, gAlb);
+    bind(1, gPos);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFuncSeparatei(0, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparatei(1, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparatei(2, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+    for (size_t i = 0; i < decals_.size(); ++i) {
+        const DecalSetup& d = decals_[i];
+        const SceneItem& it = *d.item;
+        const SceneMaterial& m = it.material;
+        const int* has = dtex[i].has;
+        const int* lev = dtex[i].lev;
+        for (int k = 0; k < 4; ++k) bind(2 + k, dtex[i].tex[k]);
+        glUniform4i(U.loc("uDHas"), has[0], has[1], has[2], has[3]);
+        glUniform4i(U.loc("uDLev"), lev[0], lev[1], lev[2], lev[3]);
+        glUniform4i(U.loc("uDLod"), d.lod[0], d.lod[1], d.lod[2], d.lod[3]);
+        glUniformMatrix4fv(U.loc("uW2B"), 1, GL_FALSE, d.worldToBox.m);
+        U.v3("uU", d.U);
+        U.v3("uV", d.V);
+        U.v3("uD", d.D);
+        U.v4("uTint", m.tint);
+        U.v3("uGlow", m.emissionColor * m.emissive);
+        U.v4("uEro", Vec4(m.erosionThreshold, m.erosionSoftness, m.edgeWidth, m.edgeHard ? 1.0f : 0.0f));
+        U.v4("uEroUv", Vec4(m.erosionUvScale.x, m.erosionUvScale.y, m.erosionUvOffset.x, m.erosionUvOffset.y));
+        U.v3("uEdgeColor", m.edgeColor.xyz());
+        U.i("uAffect", it.decal.affectColor ? 1 : 0);
+        U.f("uNStr", it.decal.normalStrength);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    checkGl("scene decal pass");
+    // Relight into the accumulator.
+    glBindFramebuffer(GL_FRAMEBUFFER, acc.fbo);
+    const GLuint pr = res_.program("scene-decal-relight", kPostVS, (std::string(kDecalHelpers) + kDecalRelightFS).c_str());
+    glUseProgram(pr);
+    setCommonUniforms(Uniforms{pr});
+    const Uniforms R{pr};
+    const char* rn[6] = {"uGAlb", "uGNrm", "uGPos", "uDA", "uDN", "uDE"};
+    const GLuint rt[6] = {gAlb, gNrm, gPos, dbA, dbN, dbE};
+    for (int i = 0; i < 6; ++i) {
+        R.i(rn[i], i);
+        bind(i, rt[i]);
+    }
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBlendFunc(GL_ONE, GL_ZERO);
+    blendNone();
+    for (int i = 0; i < 6; ++i) bind(i, dummy_);
+    glActiveTexture(GL_TEXTURE0);
+    checkGl("scene decal relight");
+}
+
 std::shared_ptr<Image> SceneGl::run() {
     const auto t0 = Clock::now();
     setupView();
     setupItems();
+    decals_ = setupDecals(s_, vp_, W_, H_);
     std::vector<std::vector<Prim>> perItem(items_.size());
     for (size_t i = 0; i < items_.size(); ++i) {
         const SceneItem& it = *items_[i].item;
         if (!it.geometry) continue;
         if (it.kind == SceneItemKind::Sprites) setupSprites((int)i, perItem[i]);
+        else if (it.kind == SceneItemKind::Ribbons) setupRibbons((int)i, perItem[i]);
         else setupMesh((int)i, perItem[i]);
     }
     size_t total = 0;
@@ -1082,7 +1378,16 @@ std::shared_ptr<Image> SceneGl::run() {
     glActiveTexture(GL_TEXTURE0);
     RenderTarget& acc = res_.target(kSlotSceneAcc, W_, H_, GL_RGBA32F, true);
     RenderTarget& vdT = res_.target(kSlotSceneDepth, W_, H_, GL_R32F, false);
-    Fbo opaqueFbo({acc.color, vdT.color}, acc.depth);
+    const bool hasDecals = !decals_.empty();
+    GLuint gAlb = 0, gNrm = 0, gPos = 0;
+    if (hasDecals) {
+        gAlb = res_.target(kSlotSceneGbAlb, W_, H_, GL_RGBA32F, false).color;
+        gNrm = res_.target(kSlotSceneGbNrm, W_, H_, GL_RGBA32F, false).color;
+        gPos = res_.target(kSlotSceneGbPos, W_, H_, GL_RGBA32F, false).color;
+    }
+    Fbo opaqueFbo(hasDecals ? std::initializer_list<GLuint>{acc.color, vdT.color, gAlb, gNrm, gPos}
+                            : std::initializer_list<GLuint>{acc.color, vdT.color},
+                  acc.depth);
     glViewport(0, 0, W_, H_);
     // Background: the premultiplied gradient rows (CPU row y = GL row H - 1 - y) as a 1-pixel-wide image,
     // stretched over the accumulator with a nearest blit.
@@ -1109,6 +1414,10 @@ std::shared_ptr<Image> SceneGl::run() {
     const float inf = 1e30f;
     const GLfloat vdClear[4] = {inf, inf, inf, inf};
     glClearBufferfv(GL_COLOR, 1, vdClear);
+    if (hasDecals) {
+        const GLfloat gbClear[4] = {0, 0, 0, 0};
+        glClearBufferfv(GL_COLOR, 2, gbClear);
+    }
     glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE); // glClear honours the write masks other passes leave behind
@@ -1119,11 +1428,12 @@ std::shared_ptr<Image> SceneGl::run() {
     const GLuint progO = res_.program("scene-opaque", kSceneVS, (fsCommon + kOpaqueFSMain).c_str());
     const GLuint progT = res_.program("scene-trans", kSceneVS, (fsCommon + kTransFSMain).c_str());
 
-    // --- opaque pass
-    glUseProgram(progO);
-    setCommonUniforms(Uniforms{progO});
+    // --- opaque pass (with the decal G-buffer when the scene has decals)
+    const GLuint progOp = hasDecals ? res_.program("scene-opaque-gb", kSceneVS, (fsCommon + kOpaqueGbFSMain).c_str()) : progO;
+    glUseProgram(progOp);
+    setCommonUniforms(Uniforms{progOp});
     const float depthK = 1.0f / std::max(1e-3f, camera_.farZ * 4.0f);
-    Uniforms{progO}.f("uDepthK", depthK);
+    Uniforms{progOp}.f("uDepthK", depthK);
     // A dual-source blend function left from a translucent pass is rejected with two draw buffers even
     // while blending is disabled (Apple GL), so the function is reset as well.
     glBlendFunc(GL_ONE, GL_ZERO);
@@ -1132,10 +1442,11 @@ std::shared_ptr<Image> SceneGl::run() {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
-    drawPrims(opaque, progO);
+    drawPrims(opaque, progOp);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     checkGl("scene opaque pass");
+    if (hasDecals) drawDecals(acc, gAlb, gNrm, gPos);
 
     // --- grid (blended over the accumulator, depth tested against the opaque view depth)
     glBindFramebuffer(GL_FRAMEBUFFER, acc.fbo);

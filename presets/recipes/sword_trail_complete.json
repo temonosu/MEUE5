@@ -1,0 +1,806 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Sword Trail (complete effect)",
+    "category": "Effect",
+    "description": "A sword swing trail previewed as the finished effect: a blade line swept by an animated transform drives two fx.ribbon layers in blade mode (the swept area over the last 0.2 s, like a Niagara ribbon with Custom Side Vector facing): a hot-to-red streaked trail with a scrolling noise texture and late erosion, and a bright narrow core, plus a flash sprite, a warm light, bloom and ACES. Exports the streak textures, the trail baked to a vertex-animation mesh for use without Niagara, and FX_SwordTrail.json with ribbon emitter steps and particle + standalone materials."
+  },
+  "settings": {
+    "name": "SwordTrail",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 35,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "sword_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "blade",
+      "type": "geo.line",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "The sword blade: a 2-point line from the base (near the hilt) to the tip.",
+      "params": {
+        "origin": [
+          0.45,
+          0,
+          0
+        ],
+        "direction": [
+          1,
+          0,
+          0
+        ],
+        "length": 0.85,
+        "points": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "swing",
+      "type": "geo.transform",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "The swing: the blade sweeps -110 -> 125 degrees around Y between frames 4 and 13 (eased).",
+      "params": {
+        "rotate": [
+          0,
+          {
+            "expr": "fit(smoothstep(4, 13, $F), 0, 1, -110, 125)"
+          },
+          0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "blade",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "swing_plane",
+      "type": "geo.transform",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Tilts the swing plane into a diagonal slash facing the camera.",
+      "params": {
+        "translate": [
+          0,
+          1.1,
+          0
+        ],
+        "rotate": [
+          62,
+          0,
+          28
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "swing",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "name": "tip",
+      "type": "geo.line",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "The last 25 cm of the blade: source of the bright core along the outer edge.",
+      "params": {
+        "origin": [
+          1.05,
+          0,
+          0
+        ],
+        "direction": [
+          1,
+          0,
+          0
+        ],
+        "length": 0.25,
+        "points": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "tip_swing",
+      "type": "geo.transform",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Same swing as the blade.",
+      "params": {
+        "rotate": [
+          0,
+          {
+            "expr": "fit(smoothstep(4, 13, $F), 0, 1, -110, 125)"
+          },
+          0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "tip",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "tip_plane",
+      "type": "geo.transform",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Same swing plane as the blade.",
+      "params": {
+        "translate": [
+          0,
+          1.1,
+          0
+        ],
+        "rotate": [
+          62,
+          0,
+          28
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "tip_swing",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "streak_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Soft wisps for the scrolling trail texture and the erosion. Stretched about 1.5x more along u than v so that, on a trail ~3x longer than wide, the features come out about 2:1 along the swing and move with the U scroll; noise that is near-constant along u would show as concentric contour-like rings.",
+      "params": {
+        "width": 256,
+        "height": 128,
+        "scale": 4,
+        "stretch": [
+          3.0,
+          2.0
+        ],
+        "octaves": 3,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "streak_tex",
+      "type": "img.levels",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Compresses the wisps to 0.6-1 so they only modulate the smooth tip-to-hilt gradient (no banding).",
+      "params": {
+        "in_black": 0.15,
+        "in_white": 0.85,
+        "gamma": 1.0,
+        "channels": "rgb",
+        "out_black": 0.6,
+        "out_white": 1.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "edge_grad",
+      "type": "img.gradient",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "Across the trail: bright at the blade tip (v = 0), dim toward the hilt (v = 1), smooth interpolation (no Mach bands). The first and last rows are 0: ribbons sample with wrap (as UE does), so at the hilt edge v = 1 blends with row 0, and a bright row 0 drew a thin arc along the inner edge.",
+      "params": {
+        "width": 256,
+        "height": 128,
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.012,
+              "value": 0.0
+            },
+            {
+              "pos": 0.045,
+              "value": 1.0
+            },
+            {
+              "pos": 0.25,
+              "value": 0.7
+            },
+            {
+              "pos": 0.7,
+              "value": 0.12
+            },
+            {
+              "pos": 0.95,
+              "value": 0.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "trail_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "Streaks x tip gradient: the trail texture.",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "streak_tex",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "edge_grad",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "swing_trail",
+      "type": "fx.ribbon",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "The swing trail: the area swept by the blade over the last 0.2 s (UE: Ribbon Renderer, Custom Side Vector), hot at the blade and cooling to red.",
+      "params": {
+        "source": "blade",
+        "start_frame": 0,
+        "duration": 30,
+        "max_age": 0.15,
+        "step": 0.5,
+        "subdivisions": 2,
+        "resample_count": 24,
+        "blend": "additive",
+        "emissive": 3.0,
+        "tint": [
+          1.0,
+          0.55,
+          0.2,
+          1.0
+        ],
+        "uv_scroll": [
+          -2.0,
+          0.0
+        ],
+        "color_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                1,
+                0.95,
+                0.85,
+                1
+              ]
+            },
+            {
+              "pos": 0.3,
+              "value": [
+                1,
+                0.6,
+                0.25,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                0.8,
+                0.15,
+                0.05,
+                0
+              ]
+            }
+          ]
+        },
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.6,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0.8
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.5,
+              "value": 0
+            },
+            {
+              "pos": 1,
+              "value": 0.9
+            }
+          ]
+        },
+        "erosion_softness": 0.2,
+        "edge_color": [
+          3.0,
+          1.2,
+          0.3,
+          1
+        ],
+        "edge_width": 0.08
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "swing_plane",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "trail_tex",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "streak_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "name": "swing_core",
+      "type": "fx.ribbon",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Bright core along the outer edge of the swing: the tip segment swept over 0.1 s (soft band, no texture).",
+      "params": {
+        "source": "blade",
+        "start_frame": 0,
+        "duration": 30,
+        "max_age": 0.1,
+        "step": 0.5,
+        "subdivisions": 2,
+        "blend": "additive",
+        "emissive": 5.0,
+        "tint": [
+          1.0,
+          0.85,
+          0.6,
+          1.0
+        ],
+        "color_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                1,
+                0.6,
+                0.2,
+                1
+              ]
+            }
+          ]
+        },
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "tip_plane",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "flash",
+      "type": "fx.sprite",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "Short glint where the blade tip passes at full speed (frame 8).",
+      "params": {
+        "start_frame": 8,
+        "duration": 3,
+        "position": [
+          0.95,
+          1.4,
+          0.1
+        ],
+        "size": 0.6,
+        "blend": "additive",
+        "emissive": 3,
+        "tint": [
+          1.0,
+          0.7,
+          0.35,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.7
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 14,
+      "name": "swing_light",
+      "type": "fx.light",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Warm light on the ground from the swing.",
+      "params": {
+        "start_frame": 4,
+        "duration": 16,
+        "position": [
+          0,
+          1.2,
+          0.6
+        ],
+        "color": [
+          1.0,
+          0.6,
+          0.3,
+          1
+        ],
+        "intensity": 6,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.2
+            },
+            {
+              "pos": 0.3,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 15,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Dark stage, camera above the swing, bloom and ACES.",
+      "params": {
+        "background": [
+          0.015,
+          0.015,
+          0.02,
+          1
+        ],
+        "background_top": [
+          0.05,
+          0.05,
+          0.07,
+          1
+        ],
+        "ambient": [
+          0.1,
+          0.1,
+          0.12,
+          1
+        ],
+        "sun_intensity": 0.15,
+        "ground_color": [
+          0.1,
+          0.1,
+          0.11,
+          1
+        ],
+        "ground_size": 40,
+        "camera_target": [
+          0,
+          1.25,
+          0
+        ],
+        "camera_yaw": 10,
+        "camera_pitch": 12,
+        "camera_distance": 5.0,
+        "bloom_intensity": 0.8
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "sword_fx",
+      "type": "fx.merge",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "The complete effect (display node).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "swing_trail",
+            "output": 0
+          },
+          {
+            "node": "swing_core",
+            "output": 0
+          },
+          {
+            "node": "flash",
+            "output": 0
+          },
+          {
+            "node": "swing_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "name": "noise_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        320.0
+      ],
+      "comment": "T_SwordStreaks (erosion).",
+      "params": {
+        "name": "SwordStreaks",
+        "role": "mask",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "name": "streak_out",
+      "type": "out.texture",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "T_SwordStreakColor (trail texture).",
+      "params": {
+        "name": "SwordTrailColor",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "trail_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "name": "trail_vat",
+      "type": "out.vat",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "The trail baked to a fixed-topology mesh + VAT (resample_count 24) for use without Niagara (with the *_Standalone material).",
+      "params": {
+        "name": "SwordTrail",
+        "mode": "soft",
+        "start_frame": 0,
+        "end_frame": 29
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "swing_trail",
+            "output": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "sword_effect",
+      "type": "out.effect",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "FX_SwordTrail.json: Ribbon emitter steps (Custom Side Vector), particle + standalone materials.",
+      "params": {
+        "name": "SwordTrail",
+        "material_target": "both"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "sword_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

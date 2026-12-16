@@ -1,0 +1,454 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Explosion VDB (Heterogeneous Volume)",
+    "category": "Volume",
+    "description": "The Explosion Flipbook simulation (blast_fuel: torn multi-lobed fuel cloud; blast_sim: 64^3 combustion smoke sim with burning, soot, expansion and radiative cooling) exported as real volumes instead of a flipbook: explosion_vdb_out (out.vdb) writes density, temperature and flame for every frame as an OpenVDB sequence VDB_Explosion/VDB_Explosion_0000.vdb to _0063.vdb (half floats + zip, 0.05-0.6 MB per frame, about 21 MB in all). In UE5 the import script creates the Sparse Volume Texture VDB_Explosion (density 8-bit in Attributes A, temperature and flame 16-bit in Attributes B) and the Volume material M_VDB_Explosion (Extinction = density x DensityScale, Emissive = flame x FireColor x FireIntensity) and prints how to place a Heterogeneous Volume actor at the origin; import the .vdb files in an editor on Windows or Linux (the macOS editor has no OpenVDB importer). The viewport shows the same volumes rendered by blast_render. For more detail insert vol.upres x2-3 after blast_sim (as in the Explosion HD recipe) and connect each output through it; to cap the file size use vol.resample, a larger clip_threshold or frame_step 2."
+  },
+  "settings": {
+    "name": "Explosion VDB",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "blast_tonemap",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "blast_fuel",
+      "type": "vol.wrangle",
+      "pos": [
+        0,
+        0.0
+      ],
+      "params": {
+        "resolution": 64,
+        "size": [
+          3.0,
+          3.4,
+          3.0
+        ],
+        "center": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "type": "scalar",
+        "code": "vector c0 = {0, 1.0, 0};\nfloat t = fit($F, $FSTART, $FSTART + 4, 0.8, 1.0);\nvector q = @P + 0.25 * vnoise(@P * 1.8 + ch(\"a\") * 3.1);\nfloat d = 0;\nfor (int i = 0; i < 24; i++) {\n    vector o = normalize(rand3(i * 1.37 + ch(\"a\") * 13.1) - 0.5) * (0.2 + 0.45 * rand(i * 5.1 + ch(\"a\"))) * {1.0, 0.85, 1.0};\n    float r = (0.16 + 0.2 * rand(i * 3.7 + ch(\"a\") * 5.3)) * t;\n    d = max(d, 1 - smoothstep(r * 0.25, r, length(q - c0 - o * t)));\n}\nfloat n = fbm(q * 4.0 + ch(\"a\") * 7.1, 4) + 0.5 * fbm(q * 9.0 + 3.3, 3) - 0.25;\n@density = d * smoothstep(0.28, 0.6, n) * ch(\"b\") * fit($F, $FSTART + 3, $FSTART + 7, 1, 0);\n",
+        "a": {
+          "expr": "$SEED"
+        },
+        "b": 2.0
+      },
+      "inputs": {},
+      "comment": "Fuel: 24 random lobes (warped by vector noise, eroded by two fbm octaves) that grow over 4 frames and stop after frame 7. a = seed, b = fuel amount. An irregular, multi-lobed source gives a torn silhouette from frame 0."
+    },
+    {
+      "id": 2,
+      "name": "blast_sim",
+      "type": "sim.smoke3d",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "params": {
+        "resolution": 64,
+        "size": [
+          4.0,
+          4.5,
+          4.0
+        ],
+        "center": [
+          0.0,
+          2.1,
+          0.0
+        ],
+        "start_frame": {
+          "expr": "$FSTART - 1"
+        },
+        "source_center": [
+          0.0,
+          0.3,
+          0.0
+        ],
+        "source_density": 0.4,
+        "source_temperature": {
+          "expr": "fit($F, $FSTART, $FSTART + 6, 1.0, 0)"
+        },
+        "source_noise": 0.2,
+        "buoyancy": 0.3,
+        "vorticity": 3.0,
+        "turbulence": 3.0,
+        "turbulence_scale": 10.0,
+        "turbulence_mask": "density",
+        "turbulence_octaves": 3,
+        "dissipation": {
+          "expr": "fit($TN, 0.55, 1, 0.05, 7)"
+        },
+        "cooling": 2.5,
+        "velocity_damping": 0.6,
+        "pressure_iterations": 60,
+        "pressure_solver": "mgpcg",
+        "advection": "maccormack",
+        "seed": {
+          "expr": "$SEED"
+        },
+        "source_expansion": {
+          "expr": "fit($F, $FSTART, $FSTART + 4, 8, 0)"
+        },
+        "combustion": true,
+        "source_fuel": 1.0,
+        "ignition_temperature": 0.25,
+        "burn_rate": 4.0,
+        "heat_output": 0.8,
+        "soot_output": 0.8,
+        "burn_expansion": 3.0,
+        "flame_lifetime": 0.15,
+        "cooling_model": "radiative",
+        "disturbance": 1.2,
+        "disturbance_block": 3,
+        "shredding": 3.0
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "blast_fuel",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Combustion: fuel burns where hot (burn_rate), giving heat (hot core), soot (dark smoke) and expansion (burn_expansion). source_expansion pushes the blast out in the first frames. Radiative cooling makes the hottest gas cool first so the fire tears into tongues; disturbance / shredding break up the smooth ball."
+    },
+    {
+      "id": 3,
+      "name": "blast_dens_b",
+      "type": "vol.math",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "params": {
+        "operation": "add",
+        "value": 0.35
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ]
+      },
+      "comment": "Density + 0.35: hot gas glows a little even before soot forms."
+    },
+    {
+      "id": 4,
+      "name": "blast_heat",
+      "type": "vol.combine",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "operation": "multiply",
+        "weight": 1.0
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "blast_sim",
+            "output": "temperature"
+          }
+        ],
+        "b": [
+          {
+            "node": "blast_dens_b",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Heat for rendering = temperature x density: the glow follows the smoke structure (veins, cracks) instead of filling a smooth ball."
+    },
+    {
+      "id": 5,
+      "name": "blast_heat_s",
+      "type": "vol.math",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "params": {
+        "operation": "multiply",
+        "value": 0.8
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_heat",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Scales the heat into the ramp's range: only the burning core reaches white, the body stays orange."
+    },
+    {
+      "id": 6,
+      "name": "blast_heat_n",
+      "type": "vol.math",
+      "pos": [
+        1320.0,
+        0.0
+      ],
+      "params": {
+        "operation": "power",
+        "value": 1.6
+      },
+      "inputs": {
+        "volume": [
+          {
+            "node": "blast_heat_s",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Power 1.6 sharpens the core-to-edge gradient (white core, orange body, red edges)."
+    },
+    {
+      "id": 7,
+      "name": "blast_render",
+      "type": "img.rendervolume",
+      "pos": [
+        1540.0,
+        0.0
+      ],
+      "params": {
+        "width": 256,
+        "height": 256,
+        "camera": "manual",
+        "yaw": 0.0,
+        "pitch": 0.0,
+        "distance": 7.0,
+        "target": [
+          0.0,
+          2.0,
+          0.0
+        ],
+        "projection": "orthographic",
+        "ortho_height": 4.6,
+        "density_scale": 30.0,
+        "shadow_density": 2.0,
+        "steps": 128,
+        "shadow_steps": 32,
+        "light_dir": [
+          -0.5,
+          -0.7,
+          -0.5
+        ],
+        "ambient": [
+          0.07,
+          0.07,
+          0.09,
+          1.0
+        ],
+        "albedo": [
+          0.3,
+          0.27,
+          0.25,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.2,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.32,
+              "value": [
+                0.4,
+                0.02,
+                0.0,
+                1
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                1.3,
+                0.15,
+                0.0,
+                1
+              ]
+            },
+            {
+              "pos": 0.7,
+              "value": [
+                2.8,
+                0.6,
+                0.04,
+                1
+              ]
+            },
+            {
+              "pos": 0.85,
+              "value": [
+                5.0,
+                1.6,
+                0.2,
+                1
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                9.0,
+                4.5,
+                1.2,
+                1
+              ]
+            }
+          ]
+        },
+        "emission_scale": 1.0,
+        "multi_scatter": 0.3,
+        "fire_light": 0.0,
+        "jitter": true,
+        "detail_amount": 0.15,
+        "detail_scale": 0.15,
+        "ambient_mode": "sky_ground",
+        "ground_color": [
+          0.05,
+          0.04,
+          0.035,
+          1.0
+        ],
+        "anisotropy": 0.3,
+        "light2_dir": [
+          0.7,
+          0.1,
+          0.7
+        ],
+        "light2_color": [
+          0.15,
+          0.17,
+          0.22,
+          1.0
+        ],
+        "adaptive": true,
+        "shadow_tint": [
+          1.25,
+          1.0,
+          0.85,
+          1.0
+        ]
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "blast_heat_n",
+            "output": "volume"
+          }
+        ]
+      },
+      "comment": "Heat -> emission ramp (keys below 0.25 black so cooled gas reads as soot); no fire_light (it flattened the core-to-edge contrast); sky/ground ambient, a cool rim light (light2), forward scattering, warm shadow tint, render-time detail erosion, jittered adaptive ray march."
+    },
+    {
+      "id": 8,
+      "name": "blast_tonemap",
+      "type": "img.tonemap",
+      "pos": [
+        1980.0,
+        0.0
+      ],
+      "params": {
+        "operator": "aces",
+        "exposure": 0.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "blast_render",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Filmic tone map of the viewport preview (the look the UE material approximates)."
+    },
+    {
+      "id": 9,
+      "name": "explosion_vdb_out",
+      "type": "out.vdb",
+      "pos": [
+        880.0,
+        300.0
+      ],
+      "params": {
+        "name": "Explosion",
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "end_frame": {
+          "expr": "$FEND"
+        },
+        "frame_step": 1.0,
+        "precision": "half",
+        "compression": "zip",
+        "clip_threshold": 0.002,
+        "density_scale": 0.0,
+        "extinction": 30.0,
+        "space": "unreal",
+        "pivot": "world",
+        "loop": false,
+        "density_name": "density"
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "blast_sim",
+            "output": "temperature"
+          }
+        ],
+        "flame": [
+          {
+            "node": "blast_sim",
+            "output": "flame"
+          }
+        ]
+      },
+      "comment": "OpenVDB sequence VDB_Explosion/VDB_Explosion_0000.vdb ... with density, temperature and flame (half floats, zip, UE axes in cm, density normalised to 0-1 for UE's 8-bit density). extinction 30 matches blast_render density_scale. The import script builds M_VDB_Explosion for a Heterogeneous Volume actor (import the .vdb files on Windows or Linux: the macOS editor has no OpenVDB importer)."
+    }
+  ]
+}

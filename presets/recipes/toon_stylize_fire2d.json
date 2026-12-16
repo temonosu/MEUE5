@@ -1,0 +1,479 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Toon Stylize Fire 2D",
+    "category": "Flipbook",
+    "description": "Cel-shades a 2D fire sim: the same flickering campfire as fire_flipbook (fire_source -> fire_sim -> fire_ramp, bloom, tonemap, edge_fade) goes through img.toon (color_mode tint: each pixel keeps its hue, brightness snapped to 4 bands; hard alpha; dark-red outline), and is exported as a 64-frame 8x8 SubUV atlas T_ToonFire2D_SubUV8x8 (no loop cross-fade, which would ghost the cel shapes; for an exactly looping toon fire use anime_fire_loop). Tweak toon bands / smoothing for flatter or busier shapes, outline_width for the line, fire_sim cooling/buoyancy for flame height and $SEED for a new take. In UE5 play it as a SubUV sprite in Niagara with Sub UV blending (frame interpolation) OFF so the cel steps stay crisp, in a translucent or masked (opacity clip 0.5) material."
+  },
+  "settings": {
+    "name": "ToonFire2D",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 63,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0,
+      "SPEED": 1.0
+    }
+  },
+  "display_node": "fire_toon",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "fire_sim",
+      "type": "sim.smoke2d",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "MacCormack advection keeps the tongues crisp (SOR pressure is enough in 2D and 2x faster than multigrid here), radiative cooling burns the tips off fast and shredding tears the flame surface.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "start_frame": {
+          "expr": "$FSTART-30"
+        },
+        "substeps": 2,
+        "time_scale": {
+          "expr": "$SPEED"
+        },
+        "source_center": [
+          0.5,
+          0.86
+        ],
+        "source_radius": 0.09,
+        "source_density": 1.0,
+        "source_temperature": 1.5,
+        "source_velocity": [
+          0.0,
+          -0.2
+        ],
+        "source_noise": 0.3,
+        "buoyancy": 5.0,
+        "gravity": 0.0,
+        "wind": [
+          0.0,
+          0.0
+        ],
+        "vorticity": 8.0,
+        "turbulence": 3.0,
+        "turbulence_scale": 12.0,
+        "dissipation": 1.5,
+        "cooling": 2.5,
+        "velocity_damping": 1.5,
+        "pressure_iterations": 40,
+        "boundary": "open",
+        "seed": {
+          "expr": "$SEED"
+        },
+        "advection": "maccormack",
+        "pressure_solver": "sor",
+        "cooling_model": "radiative",
+        "shredding": 2.5,
+        "turbulence_octaves": 3,
+        "turbulence_roughness": 0.55,
+        "turbulence_mask": "density"
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "fire_source",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "fire_ramp",
+      "type": "img.ramp",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Temperature -> HDR flame colour: translucent deep-red tips, orange body, yellow-white core (values above 1 go to the bloom; alpha rises gradually so the edges stay soft).",
+      "params": {
+        "source": "luminance",
+        "color_ramp": {
+          "interp": "smooth",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0,
+                0,
+                0,
+                0
+              ]
+            },
+            {
+              "pos": 0.05,
+              "value": [
+                0.3,
+                0.02,
+                0.0,
+                0.08
+              ]
+            },
+            {
+              "pos": 0.15,
+              "value": [
+                1.0,
+                0.12,
+                0.0,
+                0.6
+              ]
+            },
+            {
+              "pos": 0.3,
+              "value": [
+                1.8,
+                0.4,
+                0.02,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.55,
+              "value": [
+                3.0,
+                1.0,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "pos": 0.8,
+              "value": [
+                5.0,
+                2.6,
+                0.6,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                8.0,
+                5.5,
+                2.5,
+                1.0
+              ]
+            }
+          ]
+        },
+        "preserve_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_soft",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "toon_fire_out",
+      "type": "out.flipbook",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "params": {
+        "name": "ToonFire2D",
+        "columns": 8,
+        "rows": 8,
+        "start_frame": {
+          "expr": "$FSTART"
+        },
+        "frame_step": 1.0,
+        "loop_blend": 0,
+        "loop": false,
+        "format": "png8",
+        "channels": "rgba",
+        "srgb": true,
+        "compression": "default",
+        "motion_vectors": false,
+        "mv_max_displacement": 0.05,
+        "cell_width": 0,
+        "cell_height": 0,
+        "address": "clamp",
+        "mipmaps": true,
+        "edge_padding": true,
+        "mv_quality": "high"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_toon",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "loop_blend is 0: a cross-fade would ghost the cel shapes (use anime_fire_loop for an exact toon loop)."
+    },
+    {
+      "id": 4,
+      "name": "fire_source",
+      "type": "img.wrangle",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Fuel shape: a/b = half width/height of the burning base, c = flicker speed. Paint any shape here (logs, a line, a ring) to change the fire's footprint.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "code": "// wide flickering ellipse at the bottom; a/b = half width/height, c = flicker speed\nvector2 p = @uv - set(0.5, 0.8);\nfloat e = length(set(p.x / ch(\"a\").x, p.y / ch(\"b\").x));\nfloat base = 1 - smoothstep(0.3, 1.0, e);\nfloat n = noise(set(@uv.x * 6, @Time * 2.5 * ch(\"c\").x, 0.5));\n@C = set(1,1,1,1) * base * fit(n, 0.3, 0.7, 0.3, 1.4);",
+        "a": 0.28,
+        "b": 0.08,
+        "c": {
+          "expr": "$SPEED"
+        },
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 5,
+      "name": "edge_fade",
+      "type": "img.wrangle",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Fades alpha to 0 near the cell border so no frame clips. a = fade width.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "code": "// fade alpha to 0 near the cell border (a = fade width in UV) so the sprite never clips\nfloat m = smoothstep(0, ch(\"a\").x, @uv.x) * smoothstep(0, ch(\"a\").x, 1 - @uv.x) * smoothstep(0, ch(\"a\").x * 2, @uv.y) * smoothstep(0, ch(\"a\").x * 0.5, 1 - @uv.y);\n@C.a *= m;",
+        "a": 0.12,
+        "b": 0.0,
+        "c": 0.0,
+        "d": 0.0,
+        "va": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": 0.0
+            },
+            {
+              "pos": 1.0,
+              "value": 1.0
+            }
+          ]
+        },
+        "color_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0.0,
+              "value": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_tonemap",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "name": "fire_norm",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "params": {
+        "in_black": 0.0,
+        "in_white": 1.9,
+        "gamma": 1.0,
+        "channels": "rgb",
+        "clamp": true
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_sim",
+            "output": "temperature"
+          }
+        ]
+      },
+      "comment": "Temperature 0..1.9 -> 0..1 so the ramp spans the whole flame."
+    },
+    {
+      "id": 7,
+      "name": "fire_soft",
+      "type": "img.blur",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "params": {
+        "radius": 1.5,
+        "wrap": "black",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_norm",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Slight blur: soft, wispy edges instead of a hard cut-out."
+    },
+    {
+      "id": 8,
+      "name": "fire_bloom",
+      "type": "img.bloom",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "params": {
+        "threshold": 1.0,
+        "intensity": 0.3,
+        "radius": 12.0,
+        "wrap": "black",
+        "affect_alpha": false
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_ramp",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "Glow around the hot core."
+    },
+    {
+      "id": 9,
+      "name": "fire_tonemap",
+      "type": "img.tonemap",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "params": {
+        "operator": "aces",
+        "exposure": 0.0
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "fire_bloom",
+            "output": "image"
+          }
+        ]
+      },
+      "comment": "ACES: the core clips to near-white, the body stays orange."
+    },
+    {
+      "id": 10,
+      "name": "fire_toon",
+      "type": "img.toon",
+      "pos": [
+        880.0,
+        150.0
+      ],
+      "comment": "Cel-shade: tint keeps the fire colours, 4 brightness bands, hard alpha at 0.5, 2 px dark-red outline.",
+      "params": {
+        "color_mode": "tint",
+        "mask_source": "alpha",
+        "bands": 4,
+        "alpha_mode": "hard",
+        "alpha_threshold": 0.5,
+        "outline_width": 2.0,
+        "smoothing": 1.5,
+        "line_color": [
+          0.25,
+          0.02,
+          0.01,
+          1.0
+        ]
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "edge_fade",
+            "output": "image"
+          }
+        ]
+      }
+    }
+  ]
+}

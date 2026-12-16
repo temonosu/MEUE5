@@ -81,7 +81,8 @@ uniform int uOrtho;
 uniform float uTanX, uTanY, uHW, uHH;
 uniform int uSteps;
 uniform float uDt, uSigma;
-uniform int uMode;          // 0 beauty, 1 alpha, 2 sixway+, 3 sixway-
+uniform int uMode;          // 0 beauty, 1 alpha, 2 sixway+, 3 sixway-, 4 toon data
+uniform float uDepthOp, uTRef, uDiag; // toon data: depth hit opacity, ray distance of depth 0, bounds diagonal
 uniform int uNLights;
 uniform vec3 uLight0, uLight1, uLight2;
 uniform sampler3D uShadow0, uShadow1, uShadow2;
@@ -209,13 +210,16 @@ float densityAt(vec3 p) {
 float T;
 vec3 L, E;
 vec3 lc;
+float hSum, tHit; // toon data
+bool hit;
 
-bool fancyStep(vec3 p, float d, float dl, float cos1, float cos2) {
+bool fancyStep(vec3 p, float d, float dl, float cos1, float cos2, float ts) {
     if (uEmission != 0) {
         float tv = tempAt(p);
         if (tv > 0.0) {
             vec3 c = uBlackbody != 0 ? blackbodyAt(tv) : rampAt(tv);
             E += c * (uEmissionK * dl * T);
+            if (uMode == 4) hSum += tv * uEmissionK * dl * T;
         }
     }
     if (d <= 0.0) return true;
@@ -235,6 +239,7 @@ bool fancyStep(vec3 p, float d, float dl, float cos1, float cos2) {
         for (int k = 0; k < uNLights; ++k) lc[k] += lightEval(shadowK(k, u), 0.0, false).x * (wgt * uSixNorm);
     }
     T *= 1.0 - a;
+    if (uMode == 4 && !hit && 1.0 - T >= uDepthOp) { hit = true; tHit = ts; }
     if (T < 1e-5) { T = 0.0; return false; }
     return true;
 }
@@ -260,6 +265,9 @@ void main() {
     L = vec3(0.0);
     E = vec3(0.0);
     lc = vec3(0.0);
+    hSum = 0.0;
+    tHit = 0.0;
+    hit = false;
     if (uFancy == 0) {
         for (int i = 0; i < n; ++i) {
             vec3 p = ro + rd * (t0 + (float(i) + 0.5) * ds);
@@ -293,10 +301,10 @@ void main() {
                 bool go = true;
                 for (int k = 0; k < uRefine && go; ++k) {
                     vec3 q = ro + rd * (t0 + (float(i) + (float(k) + j) / float(uRefine)) * ds);
-                    go = fancyStep(q, densityAt(q), dl, cos1, cos2);
+                    go = fancyStep(q, densityAt(q), dl, cos1, cos2, t0 + (float(i) + (float(k) + j) / float(uRefine)) * ds);
                 }
                 if (!go) break;
-            } else if (!fancyStep(p, d, ds, cos1, cos2)) {
+            } else if (!fancyStep(p, d, ds, cos1, cos2, t0 + (float(i) + j) * ds)) {
                 break;
             }
         }
@@ -311,6 +319,8 @@ void main() {
         o = A > 1e-6 ? vec4(c / A, min(A, 1.0)) : vec4(uBg.rgb, 0.0);
     } else if (uMode == 1) {
         o = vec4(op);
+    } else if (uMode == 4) {
+        o = vec4(op > 1e-6 ? clamp(lc.x / op, 0.0, 1.0) : 0.0, op, 1.0 - exp(-hSum), hit ? clamp((tHit - uTRef) / uDiag, 0.0, 1.0) : 1.0);
     } else {
         float inv = op > 1e-6 ? 1.0 / op : 0.0;
         float a = uMode == 2 ? op : 0.2126 * E.x + 0.7152 * E.y + 0.0722 * E.z;
@@ -393,10 +403,19 @@ GLuint buildShadowGrid(Resources& res, int slot, GLuint denTex, const Volume& v,
 } // namespace
 
 std::shared_ptr<Image> renderVolumeGl(Resources& res, const Volume& density, const VolumeRenderOptions& opt) {
+    // Toon shading (docs/spec/25-toon.md §3.5): the GPU marches the G-buffer, the shared CPU code resolves it.
+    if (opt.toon.enabled && (opt.output == VolumeOutput::Beauty || opt.output == VolumeOutput::Alpha)) {
+        VolumeRenderOptions d = opt;
+        d.output = VolumeOutput::ToonData;
+        d.toon.enabled = false;
+        const auto data = renderVolumeGl(res, density, d);
+        return volq::resolveToon(*data, density, opt);
+    }
     const int w = clampRes(opt.width), h = clampRes(opt.height);
     const VolumeOutput mode = opt.output;
     const bool beauty = mode == VolumeOutput::Beauty;
-    const Vec4 bg = beauty ? opt.background : Vec4(0, 0, 0, 0);
+    const bool toonData = mode == VolumeOutput::ToonData;
+    const Vec4 bg = beauty ? opt.background : toonData ? Vec4(0, 0, 0, 1) : Vec4(0, 0, 0, 0);
     auto img = std::make_shared<Image>(w, h, bg);
     const bool boundsOk = density.bmax.x > density.bmin.x && density.bmax.y > density.bmin.y && density.bmax.z > density.bmin.z &&
                           std::isfinite(density.bmin.x + density.bmin.y + density.bmin.z + density.bmax.x + density.bmax.y + density.bmax.z);
@@ -423,7 +442,7 @@ std::shared_ptr<Image> renderVolumeGl(Resources& res, const Volume& density, con
 
     Vec3 lights[3] = {Vec3(0), Vec3(0), Vec3(0)};
     int nLights = 0;
-    if (beauty) {
+    if (beauty || toonData) {
         lights[nLights++] = normalize(opt.lightDir);
     } else if (mode == VolumeOutput::SixWayPositive) {
         lights[nLights++] = -cb.right;
@@ -438,7 +457,7 @@ std::shared_ptr<Image> renderVolumeGl(Resources& res, const Volume& density, con
     const float emissionK = opt.emissionScale * sigmaScale;
 
     // Quality options: identical derivation to the CPU renderer.
-    const bool fancy = volq::qualityActive(opt);
+    const bool fancy = volq::qualityActive(opt) || toonData;
     const float ms = saturate(std::isfinite(opt.multiScatter) ? opt.multiScatter : 0.0f);
     const float g = clampT(std::isfinite(opt.anisotropy) ? opt.anisotropy : 0.0f, -0.95f, 0.95f);
     const bool tinted = beauty && (opt.shadowTint.x != 1 || opt.shadowTint.y != 1 || opt.shadowTint.z != 1);
@@ -592,6 +611,9 @@ std::shared_ptr<Image> renderVolumeGl(Resources& res, const Volume& density, con
     U.f("uBBa", std::log2(volq::kBlackbodyKMin));
     U.f("uBBb", std::log2(volq::kBlackbodyKMax));
     U.f("uSixNorm", 1.0f / (1.0f + 0.875f * ms));
+    U.f("uDepthOp", clampT(std::isfinite(opt.toon.alphaThreshold) ? opt.toon.alphaThreshold : 0.5f, 0.001f, 0.999f));
+    U.f("uTRef", toonData ? volq::toonDepthRef(density, cb.pos, cb.fwd) : 0.0f);
+    U.f("uDiag", std::max(diag, 1e-6f));
 
     // Tiles keep each draw short (GPU watchdog) and the target bounded.
     constexpr int kVolTile = 512;

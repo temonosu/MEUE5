@@ -375,10 +375,20 @@ LightGrid buildFireLightGrid(const Volume& density, const VolumeRenderOptions& o
 } // namespace volq
 
 std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRenderOptions& opt) {
+    // Toon shading (docs/spec/25-toon.md §3): march the toon G-buffer, then resolve it in screen space.
+    if (opt.toon.enabled && (opt.output == VolumeOutput::Beauty || opt.output == VolumeOutput::Alpha)) {
+        VolumeRenderOptions d = opt;
+        d.output = VolumeOutput::ToonData;
+        d.toon.enabled = false;
+        const auto data = renderVolumeCpu(density, d);
+        return volq::resolveToon(*data, density, opt);
+    }
     const int w = clampRes(opt.width), h = clampRes(opt.height);
     const VolumeOutput mode = opt.output;
     const bool beauty = mode == VolumeOutput::Beauty;
-    const Vec4 bg = beauty ? opt.background : Vec4(0, 0, 0, 0);
+    const bool toonData = mode == VolumeOutput::ToonData;
+    // Toon data: pixels whose ray misses the bounds have opacity 0 and depth 1 ("no hit").
+    const Vec4 bg = beauty ? opt.background : toonData ? Vec4(0, 0, 0, 1) : Vec4(0, 0, 0, 0);
     auto img = std::make_shared<Image>(w, h, bg);
     const ScalarField den(&density);
     const bool boundsOk = density.bmax.x > density.bmin.x && density.bmax.y > density.bmin.y && density.bmax.z > density.bmin.z &&
@@ -404,7 +414,7 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
     // Lights: travel directions in world space.
     Vec3 lights[3];
     int nLights = 0;
-    if (beauty) {
+    if (beauty || toonData) {
         lights[nLights++] = normalize(opt.lightDir);
     } else if (mode == VolumeOutput::SixWayPositive) {
         lights[nLights++] = -cb.right; // from the camera right
@@ -425,8 +435,11 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
     const float emissionK = opt.emissionScale * sigmaScale;
     const Vec3 albedo = opt.albedo;
 
-    // ---- quality options (all off by default: `fancy` stays false and the original path runs)
-    const bool fancy = volq::qualityActive(opt);
+    // ---- quality options (all off by default: `fancy` stays false and the original path runs). Toon data
+    // always takes the quality path (its per-step maths is the six-way branch with the key light).
+    const bool fancy = volq::qualityActive(opt) || toonData;
+    const float toonTheta = clampT(std::isfinite(opt.toon.alphaThreshold) ? opt.toon.alphaThreshold : 0.5f, 0.001f, 0.999f);
+    const float toonRef = toonData ? volq::toonDepthRef(density, cb.pos, cb.fwd) : 0.0f;
     LightModel lm;
     lm.ms = saturate(std::isfinite(opt.multiScatter) ? opt.multiScatter : 0.0f);
     lm.g = clampT(std::isfinite(opt.anisotropy) ? opt.anisotropy : 0.0f, -0.95f, 0.95f);
@@ -477,6 +490,8 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
                 float T = 1.0f;
                 Vec3 L(0), E(0);
                 float lc[3] = {0, 0, 0};
+                float hsum = 0.0f, tHit = 0.0f; // toon data: heat integral, ray distance of the depth hit
+                bool hit = false;
                 if (!fancy) {
                     for (int i = 0; i < n; ++i) {
                         const Vec3 p = ro + rd * (t0 + (i + 0.5f) * ds);
@@ -505,13 +520,14 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
                         if (detail) d = erode(d, p, detailA, detailInv, opt.detailOffset, opt.detailOctaves);
                         return d;
                     };
-                    // One integration step at p with density d over length dl. Returns false when opaque.
-                    auto step = [&](Vec3 p, float d, float dl) {
+                    // One integration step at p (ray distance ts) with density d over length dl. Returns false when opaque.
+                    auto step = [&](Vec3 p, float d, float dl, float ts) {
                         if (emission) {
                             const float tv = temp.sample(p);
                             if (tv > 0) {
                                 const Vec3 c = blackbody ? volq::blackbodyChroma(tv * bbK) * (bbI * tv * tv * tv * tv) : ramp.eval(tv).xyz();
                                 E += c * (emissionK * dl * T);
+                                if (toonData) hsum += tv * emissionK * dl * T;
                             }
                         }
                         if (d <= 0) return true;
@@ -530,6 +546,10 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
                             for (int k = 0; k < nLights; ++k) lc[k] += lm.eval(shadow[k].sample(p), 0.0f, false).x * (wgt * sixNorm);
                         }
                         T *= 1.0f - a;
+                        if (toonData && !hit && 1.0f - T >= toonTheta) {
+                            hit = true;
+                            tHit = ts;
+                        }
                         if (T < 1e-5f) { T = 0; return false; }
                         return true;
                     };
@@ -541,10 +561,10 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
                             bool go = true;
                             for (int k = 0; k < refine && go; ++k) {
                                 const Vec3 q = ro + rd * (t0 + ((float)i + ((float)k + j) / (float)refine) * ds);
-                                go = step(q, densityAt(q), dl);
+                                go = step(q, densityAt(q), dl, t0 + ((float)i + ((float)k + j) / (float)refine) * ds);
                             }
                             if (!go) break;
-                        } else if (!step(p, d, ds)) {
+                        } else if (!step(p, d, ds, t0 + (i + j) * ds)) {
                             break;
                         }
                     }
@@ -569,6 +589,10 @@ std::shared_ptr<Image> renderVolumeCpu(const Volume& density, const VolumeRender
                         out = Vec4(lc[0] * inv, lc[1] * inv, lc[2] * inv, a);
                         break;
                     }
+                    case VolumeOutput::ToonData:
+                        out = Vec4(op > 1e-6f ? saturate(lc[0] / op) : 0.0f, op, 1.0f - std::exp(-hsum),
+                                   hit ? saturate((tHit - toonRef) / std::max(diag, 1e-6f)) : 1.0f);
+                        break;
                 }
                 img->set(x, y, out);
             }
