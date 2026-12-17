@@ -2,6 +2,8 @@
 
 [日本語](README.md) | **English**
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A tool that procedurally builds game-effect assets for Unreal Engine 5. In a Houdini-style node graph you build textures, flipbooks, effect meshes, particles and simulations. You check the finished effect in the built-in renderer, then export it in a form you can import straight into UE5.
 
 - People edit in the **GUI** (`vfxtool`).
@@ -20,6 +22,7 @@ It comes with <!-- gen:node_count -->191<!-- /gen:node_count --> node types and 
 - [Troubleshooting](#troubleshooting)
 - [Learn more](#learn-more)
 - [For developers](#for-developers)
+- [License](#license)
 
 ## Getting started
 
@@ -308,3 +311,14 @@ ctest --test-dir build --output-on-failure   # per-module tests and CLI smoke te
   - `tools/trace.py` checks that specs and tests match.
   - The specification (`docs/`) is kept on the developer's machine and is not in the repository. Builds and tests pass without it.
 - **Parts of this README are generated.** `tools/gen_docs.py` fills in the node count, command count and recipe list from the output of `vfxtool-cli`.
+
+## License
+
+Released under the [MIT License](LICENSE). You may use, modify and redistribute it, commercially or not. When you redistribute it, keep the copyright notice and the license text.
+
+Bundled and fetched libraries are under their own licenses (all compatible with MIT):
+
+- Bundled in `third_party/`: nlohmann/json, stb, doctest, cpp-httplib, cgltf, ufbx (MIT, or public domain / Unlicense). See [third_party/README.md](third_party/README.md).
+- Fetched at build time: Dear ImGui (MIT), GLFW (zlib), Jolt Physics (MIT).
+
+Assets you make with the tool (textures, meshes, materials and so on) are yours to use as you like.

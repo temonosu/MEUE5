@@ -2,6 +2,8 @@
 
 **日本語** | [English](README.en.md)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的に作るツール。Houdini 風のノードグラフでテクスチャ・フリップブック・エフェクトメッシュ・パーティクル・シミュレーションを組み、内蔵のレンダラで完成形を確認して、UE5 にそのまま取り込める形で書き出す。
 
 - **GUI**（`vfxtool`）で人が編集する。
@@ -20,6 +22,7 @@ Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的�
 - [困ったとき](#困ったとき)
 - [もっと知る](#もっと知る)
 - [開発者向け](#開発者向け)
+- [ライセンス](#ライセンス)
 
 ## はじめる
 
@@ -308,3 +311,14 @@ ctest --test-dir build --output-on-failure   # モジュール別のテストと
   - 仕様とテストの対応は `tools/trace.py` で検査する。
   - 仕様書（`docs/`）は開発者のローカルで管理していて、リポジトリには含めていない。無くてもビルドとテストは通る。
 - **README の一部は自動生成している。** ノード数・コマンド数・レシピ一覧は `tools/gen_docs.py` が `vfxtool-cli` の出力から作る。
+
+## ライセンス
+
+[MIT License](LICENSE) で公開している。商用・非商用を問わず、使用・改変・再配布ができる。再配布するときは、著作権表示とライセンス文を残す。
+
+同梱・取得するライブラリには、それぞれのライセンスが適用される（いずれも MIT と両立する）。
+
+- `third_party/` に同梱: nlohmann/json、stb、doctest、cpp-httplib、cgltf、ufbx（MIT、または Public Domain / Unlicense）。詳細は [third_party/README.md](third_party/README.md)。
+- ビルド時に取得: Dear ImGui（MIT）、GLFW（zlib）、Jolt Physics（MIT）。
+
+このツールで作ったアセット（テクスチャ・メッシュ・マテリアルなど）の扱いは利用者の自由。
