@@ -62,6 +62,7 @@ void cookMesh(CookContext& ctx) {
     m.sources.erosion = ero ? fx::upstreamName(ctx, 2) : "";
     m.sources.distortion = dist ? fx::upstreamName(ctx, 3) : "";
     m.sources.motionVectors = mv ? fx::upstreamName(ctx, 4) : "";
+    fx::applyFlow(ctx, m, lt, 5);
     scene->items.push_back(std::move(item));
     ctx.setOutput(scene);
 }
@@ -74,13 +75,15 @@ NodeTypeDef makeMesh() {
     d.description =
         "Effect layer: a (possibly animated) mesh such as a shockwave ring or dome, slash or beam with a VFX material: base texture "
         "or flipbook, tint / emissive over life, UV tiling and scrolling, erosion (dissolve) with soft and glowing edge, UV "
-        "distortion by a scrolling noise texture, vertex colour / alpha, fresnel, blend mode, two-sided, depth fade and refraction "
-        "(heat haze). Reads P, N, uv, Cd and Alpha. Outputs a scene.";
-    d.inputs = {geoIn("geometry"), imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true), imageIn("motion_vectors", true)};
+        "distortion by a scrolling noise texture, a flow map that moves the texture (fluid motion), vertex colour / alpha, fresnel, "
+        "blend mode, two-sided, depth fade and refraction (heat haze). Reads P, N, uv, Cd and Alpha. Outputs a scene.";
+    d.inputs = {geoIn("geometry"), imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true), imageIn("motion_vectors", true),
+                imageIn("flowmap", true)};
     d.inputs[1].help = "Base colour (RGBA) texture or flipbook; unconnected = white.";
     d.inputs[2].help = "Erosion (dissolve) texture; R is compared with erosion_over_life.";
     d.inputs[3].help = "Distortion texture: RG (0.5 = none) offsets the base and erosion UVs.";
     d.inputs[4].help = "Motion-vector atlas of a flipbook texture.";
+    d.inputs[5].help = "Flow map (RG = 0.5 + 0.5 v, +G = down; optional B = phase noise 0..1, img.flowmap): moves the base and / or erosion texture along the vectors (two-phase flow, flow_* parameters). Flipbooks and six-way maps are not flowed.";
     d.outputs = {sceneOut()};
     d.params = fx::timeParams(30);
     for (ParamDef p : {
@@ -108,6 +111,7 @@ NodeTypeDef makeMesh() {
     for (ParamDef& p : fx::lookParams()) d.params.push_back(std::move(p));
     for (ParamDef& p : fx::flipbookParams(false)) d.params.push_back(std::move(p));
     for (ParamDef& p : fx::erosionParams()) d.params.push_back(std::move(p));
+    for (ParamDef& p : fx::flowParams()) d.params.push_back(std::move(p));
     d.time = TimeBehavior::Dependent; // visibility and every *_over_life ramp follow the current frame
     d.cook = cookMesh;
     return d;

@@ -198,6 +198,10 @@ BBox geometryRenderBounds(const Geometry& geo, bool sprites);
 struct SceneRenderStats {
     double setupMs = 0, opaqueMs = 0, translucentMs = 0, postMs = 0, totalMs = 0;
     size_t primitives = 0, sprites = 0, fragments = 0; // screen triangles, sprite quads, shaded translucent fragments
+    // fx.volume layers (docs/spec/26-fx-volume.md §4): pass time (0 without volumes), volumes marched, lights left out
+    // because a volume had more than 4 (summed over the volumes).
+    double volumeMs = 0;
+    size_t volumes = 0, droppedVolumeLights = 0;
 };
 struct SceneRenderOptions {
     int width = 512, height = 512;

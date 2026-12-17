@@ -5,6 +5,7 @@
 #include "core/image_io.h"
 #include "nodes/fx/fx_common.h"
 #include "nodes/fx/fx_ribbon_export.h"
+#include "nodes/fx/fx_volume_export.h"
 
 #include <cctype>
 #include <filesystem>
@@ -196,6 +197,9 @@ json materialJson(const SceneItem& it, const std::string& matName, Vec2 uvOffset
     if (m.erosionTexture && m.edgeHard) j["erosion"]["edge_mode"] = "hard"; // only when set: default exports stay byte-identical
     if (m.distortionTexture)
         j["distortion"] = {{"strength", r4(m.distortionStrength)}, {"uv_scale", v2j(m.distortionUvScale)}, {"uv_scroll", v2j(m.distortionUvScroll)}};
+    if (const SceneFlowUse fu = sceneFlowUse(m); fu.any()) // only when on: exports without flow maps stay byte-identical (docs/spec/27 §5.1)
+        j["flow"] = {{"strength", r4(m.flowStrength)}, {"period_s", r4(m.flowPeriod)}, {"phase_noise", r4(m.flowPhaseNoise)},
+                     {"uv_scale", v2j(m.flowUvScale)}, {"uv_scroll", v2j(m.flowUvScroll)}, {"base", fu.base}, {"erosion", fu.erosion}};
     if (m.fresnelPower > 0 && m.fresnelStrength != 0) j["fresnel"] = {{"power", r4(m.fresnelPower)}, {"strength", r4(m.fresnelStrength)}};
     j["depth_fade_m"] = r4(m.depthFade);
     j["refraction"] = r4(m.refraction);
@@ -370,6 +374,9 @@ std::vector<std::string> niagaraSteps(const std::string& fxName, const json& lay
                           ns.size() > 0 ? ns[0].get<double>() : 0.0, ns.size() > 1 ? ns[1].get<double>() : 0.0, ns.size() > 2 ? ns[2].get<double>() : 0.0);
             s.push_back(d);
             continue;
+        } else if (type == "volume") { // Heterogeneous Volume actor, one complete line (docs/spec/26-fx-volume.md §5.4)
+            s.push_back(fxvol::volumeNiagaraStep(L, k - 1));
+            continue;
         } else if (type == "ribbon" || type == "beam") {
             line += ribbonNiagaraStep(L);
         } else if (type == "mesh") {
@@ -445,6 +452,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     ScenePtr firstScene;
     int nFrames = 0;
     std::map<std::string, bool> dupItems, dupLights; // names seen more than once in one frame (warned once)
+    fxvol::VolumeLayerExporter volumes(ctx, sink, fxName, start, step); // fx.volume layers (docs/spec/26 §5)
     // Several items (or lights) with the same name in one frame are different layers: the n-th one is
     // "<name>_<n>", so every layer keeps one sample per frame (REQ-FX-030).
     auto occurrenceKey = [](std::map<std::string, int>& seen, const std::string& base, std::map<std::string, bool>& dup) {
@@ -462,6 +470,10 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         std::map<std::string, int> seenItems, seenLights;
         for (const SceneItem& it : s->items) {
             const std::string key = occurrenceKey(seenItems, it.name.empty() ? std::string("layer") : it.name, dupItems);
+            if (it.kind == SceneItemKind::Volume) {
+                volumes.sample(key, it, f, nFrames, fi);
+                continue;
+            }
             auto found = layerIndex.find(key);
             if (found == layerIndex.end()) {
                 found = layerIndex.emplace(key, layers.size()).first;
@@ -498,6 +510,27 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
                  "they are exported as separate layers '" + name + "', '" + name + "_2', ... - rename the layer nodes for clearer names");
     for (const auto& [name, _] : dupLights)
         ctx.warn("several lights are named '" + name + "' in one frame; they are exported as '" + name + "', '" + name + "_2', ...");
+
+    if (volumes.any()) {
+        // VDB entries, emission LUTs and flipbook atlases; the flipbook fallback becomes a sprite layer "<layer>_Flipbook".
+        const std::map<std::string, size_t> sceneLayers = layerIndex; // a scene layer of that name would be merged into it
+        for (fxvol::FlipbookSample& fs : volumes.finish(firstScene.get())) {
+            if (sceneLayers.count(fs.layer))
+                ctx.fail("the flipbook fallback of volume layer '" + fs.layer.substr(0, fs.layer.size() - 9) + "' is exported as the sprite layer '" +
+                         fs.layer + "', but the effect already has a layer of that name; rename that layer or the fx.volume node, or set "
+                         "ue_output to vdb (docs/spec/26-fx-volume.md §5.4)");
+            auto found = layerIndex.find(fs.layer);
+            if (found == layerIndex.end()) {
+                found = layerIndex.emplace(fs.layer, layers.size()).first;
+                LayerAcc L;
+                L.name = fs.layer;
+                L.type = "sprite";
+                L.first = fs.item;
+                layers.push_back(std::move(L));
+            }
+            sampleItem(layers[found->second], fs.item, fs.frame);
+        }
+    }
 
     const Graph& g = ctx.graph();
     std::vector<std::string> unresolved;
@@ -545,6 +578,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         }
         ref("erosion", m.sources.erosion, (bool)m.erosionTexture);
         ref("distortion", m.sources.distortion, (bool)m.distortionTexture);
+        ref("flow", m.sources.flow, sceneFlowUse(m).any());
         ref("sixway_positive", m.sources.sixWayPositive, (bool)m.sixWayPositive);
         ref("sixway_negative", m.sources.sixWayNegative, (bool)m.sixWayNegative);
         if (L.type == "decal") {
@@ -552,6 +586,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
             ref("normal", m.sources.decalNormal, (bool)it.decal.normal);
             ref("emissive", m.sources.decalEmissive, (bool)it.decal.emissive);
         }
+        volumes.patchTextures(L.name, tex); // flipbook fallback of a volume layer: its atlas
         j["textures"] = tex;
         if (L.type == "mesh" && !m.sources.geometry.empty()) j["mesh"] = resolveRef(g, m.sources.geometry, "mesh", unresolved);
         if (L.type == "particles") {
@@ -606,6 +641,13 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
             for (auto it2 = rc.begin(); it2 != rc.end(); ++it2) j["curves"][it2.key()] = it2.value();
         }
         jl.push_back(std::move(j));
+        metaLayers.push_back(std::move(meta));
+    }
+    for (json& vj : volumes.layerJson()) { // volume layers (docs/spec/26 §5.3)
+        lastSeconds = std::max(lastSeconds, vj["start_seconds"].get<double>() + vj["duration_seconds"].get<double>());
+        json meta = vj;
+        meta.erase("curves");
+        jl.push_back(std::move(vj));
         metaLayers.push_back(std::move(meta));
     }
     json jlights = json::array(), metaLights = json::array();

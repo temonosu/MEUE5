@@ -317,6 +317,10 @@ json Session::summarize(const DataPtr& data) {
                 if (it.kind == SceneItemKind::Ribbons) e["ribbons"] = it.geometry->primCount();
             }
             if (it.material.texture) e["texture"] = json::array({it.material.texture->width, it.material.texture->height});
+            if (it.kind == SceneItemKind::Volume && it.volume && it.volume->density) // fx.volume (docs/spec/26)
+                e["voxels"] = json::array({it.volume->density->nx, it.volume->density->ny, it.volume->density->nz});
+            if (const SceneFlowUse u = sceneFlowUse(it.material); u.any()) // only when on (docs/spec/27-flowmap.md)
+                e["flow"] = {{"base", u.base}, {"erosion", u.erosion}, {"source", it.material.sources.flow}};
             items.push_back(std::move(e));
         }
         j["items"] = std::move(items);

@@ -10,7 +10,7 @@ Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的�
 - **CLI**（`vfxtool-cli`）でスクリプトや CI から同じ操作をする。
 - **MCP サーバー**で AI エージェント（Claude Code、Cursor など）が同じ操作をする。GUI を開いたまま、エージェントの操作を見られる。
 
-炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->191<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->37<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
+炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->192<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->39<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
 
 ## 目次
 
@@ -143,9 +143,9 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | テクスチャ | タイル可能ノイズ、チャンネルパック、法線マップ、フローマップ、魔法陣、デカール用の焦げ跡・ひび割れ・飛び散り |
 | フリップブック | 2D / 3D の煙・炎・爆発のシミュレーションを SubUV アトラスに焼く。モーションベクター、6 方向ライトマップ、トゥーン（セル調）にも対応 |
 | エフェクトメッシュ | 斬撃、リング、衝撃波ドーム、竜巻、雷。UV と頂点カラーのフェード付き |
-| 完成形のエフェクト | スプライト・パーティクル・メッシュ・リボン・ビーム・デカール・ライトを重ねる。UE のマテリアルと Niagara の組み立て手順を書き出す |
+| 完成形のエフェクト | スプライト・パーティクル・メッシュ・リボン・ビーム・デカール・ボリューム・ライトを重ねる。煙や炎の 3D シミュレーションも、ボリュームのレイヤー（`fx.volume`）として立体のまま重ねられる。テクスチャをフローマップに沿って流し、エネルギーや水の表面を流体のように見せられる。UE のマテリアルと Niagara の組み立て手順を書き出す |
 | シミュレーション | パーティクル、剛体（破壊）、液体（FLIP）、水面の波紋。VAT やポイントキャッシュに焼く |
-| ボリューム | ベクトル場（FGA）、OpenVDB（Sparse Volume Texture / Heterogeneous Volume 用） |
+| ボリューム | ベクトル場（FGA）、OpenVDB（Sparse Volume Texture / Heterogeneous Volume 用）。完成形のエフェクトの中のボリュームのレイヤーも、OpenVDB の連番として書き出せる |
 
 **仕組み**
 
@@ -172,10 +172,10 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 ## レシピ一覧
 
 <details>
-<summary><!-- gen:recipe_count -->37<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
+<summary><!-- gen:recipe_count -->39<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
 
 <!-- gen:recipes:begin -->
-`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（37 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
+`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（39 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
 
 | name | タイトル | カテゴリ | 内容 |
 |---|---|---|---|
@@ -184,6 +184,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | `caustics_tile` | Caustics Tile | Flipbook | Seamlessly looping, tileable underwater caustics: two Worley F2-F1 layers evolving in opposite directions with loop_period (cells_a / cells_b) are turned into thin light lines, added, warped and baked into an 8x8 greyscale SubUV atlas T_Caustics_SubUV8x8 (256 px cells, each cell tiles). |
 | `dissolve_noise_pack` | Dissolve Noise Pack | Texture | A 512x512 tileable channel-packed mask texture T_DissolveNoisePack (linear, Masks compression): R = soft fbm clouds, G = Worley cells, B = horizontal streaks for U-panning, A = a full-range dissolve/erosion threshold map (fbm + cells, warped). |
 | `dust_shockwave_flipbook` | Ground Dust Shockwave Flipbook | Flipbook | A ground-level dust shockwave (landing impact / explosion base): a flat disc of dust on the ground is pushed outwards by a short burst of divergence (dust_sim source_expansion) against a closed floor (boundary_bottom = closed), so the dust rolls out hugging the ground; disturbance and MacCormack advection keep it lumpy. |
+| `energy_cannon_flow` | Fluid Energy Cannon (flow maps) | Effect | A wave-motion-cannon style energy jet whose plasma flows like a fluid: flow maps (img.flowmap along_u with curl-noise turbulence and a phase-noise channel) move the beam textures with two-phase flow on top of the scrolling UVs. |
 | `energy_scroll_textures` | Energy Scroll Textures | Texture | A tileable 512 px channel-packed set for UV-scrolling beams, trails and auras, T_EnergyScroll_Masks (linear, Masks): R = soft streaks along U, G = thin electric veins, B = wispy billow smoke, A = a soft cross-section mask along V. |
 | `explosion_complete` | Explosion (complete effect) | Effect | The whole explosion as it will look in the game, previewed in the tool: the baked smoke-sim fireball flipbook (blast_* nodes, 8x8 + motion vectors) on a sprite, an additive flash, a ground shock ring that expands and burns away with a glowing erosion edge, a scorch mark and glowing ground cracks projected onto the ground as decals (fx.decal: img.scorch with cooling embers, img.cracks growing out with erosion grow and a normal map; UE Deferred Decal materials), a fresnel / heat-haze shock dome, velocity-stretched sparks from a particle burst and a point-light flash lighting the ground, combined by explosion_fx with bloom and ACES (fx.scene env). |
 | `explosion_flipbook` | Explosion Flipbook | Flipbook | One-shot explosion with a combustion model: a torn, multi-lobed fuel cloud (blast_fuel: 24 warped, noise-eroded lobes) is ignited in a 3D smoke sim (blast_sim: MacCormack advection, multigrid pressure, fuel burning into heat, soot and expansion, radiative cooling, disturbance and shredding active from the first frame). |
@@ -206,6 +207,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | `shockwave_mesh` | Shockwave Ring & Dome | Mesh | A ground shockwave ring with a raised wave crest (geo.disk + wrangle) and a flattened hemisphere dome, both with radial UVs (U around, V inner/pole to outer/ground) and vertex colour + Alpha fades, plus a greyscale erosion (threshold) texture with outward streaks. |
 | `shockwave_ring` | Shockwave Ring | Texture | Radial shockwave as a static channel-packed texture T_Shockwave_Masks (R = streaky ring with a bright leading edge, G = noise erosion/threshold map biased to break up from the inside out, B = soft distortion mask), built in unwrapped space and wrapped with img.polar. |
 | `slash_trail` | Slash Trail | Mesh | A crescent sword-slash mesh (geo.slash) with U running along the swing and V from the inner to the outer edge, vertex Alpha fading the tail and head and vertex colour tinting the blade towards a white-hot cutting edge, plus a tileable greyscale streak mask. |
+| `smoke_jet_volume` | Smoke jet (volume layer, complete effect) | Effect | A 3D smoke / steam jet in the composed effect: sim.smoke3d pushes smoke out of a nozzle along +X and fx.volume ray-marches it into the scene with the sun and an orange flash light, held out by the opaque nozzle and a post in front of it, together with an additive muzzle flash sprite on a ground. |
 | `smoke_puff_sixway` | Smoke Puff (Six-Way Lighting) | Flipbook | A one-shot billowing smoke puff from a 3D smoke sim (puff_sim fed by an eroded, growing sphere source), rendered with a shared orthographic camera into a lit beauty flipbook (T_SmokePuff_SubUV8x8 + T_SmokePuff_MV motion vectors) and the two six-way lightmap atlases T_SmokePuff_SixWay_01 (RGB = right/top/back light, A = opacity) and T_SmokePuff_SixWay_02 (RGB = left/bottom/front, A = emission), both linear. |
 | `soft_vat_wobble` | Waving Flag (Soft VAT) | Animation | A 2 x 1.25 m banner (28x16 grid, pivot at the top corner where it attaches to the pole) deformed by a looping wind-wave wrangle (travelling folds, secondary ripples and a drooping free corner, all in whole cycles of the frame range) and baked to a looping soft-body vertex animation texture set (position + normal textures, SM_FlagWave_VAT rest mesh with uv2 lookup, JSON and .ush). |
 | `sparks_pointcache` | Spark Burst (Point Cache) | Particles | A burst of 350 hot sparks (sim.particles from a small point-cloud emitter) with gravity, drag, light turbulence and ground bounce/friction, cooling from white-yellow to dark red with shrinking size and fading alpha, baked over the frame range to a Houdini Niagara point cache; the display node shows short motion trails like velocity-aligned sprites. |
@@ -253,6 +255,10 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
   - レイヤーごとにマテリアル `M_FX_*` と、Niagara での組み立て手順を作る。
   - リボン / ビームのマテリアルは `Used with Niagara Ribbons` 付き。
   - デカールは Deferred Decal のマテリアルと配置の手順だけを作り、アクタは置かない。
+  - フローマップを使うレイヤーのマテリアルには、パラメータ `FlowTex`・`FlowStrength`・`FlowPeriod` が付く。
+  - ボリュームのレイヤーは、`ue_output` に応じて次のものになる。既定は `both` で、両方を作る。
+    - `vdb`：OpenVDB の連番と、Heterogeneous Volume 用のマテリアル。配置と再生の手順も付ける。
+    - `flipbook`：レイヤーだけを描いたフリップブックと、それを貼るスプライトのレイヤー。Niagara と macOS でも使える。
 - **Standalone マテリアル**
   - `out.effect` / `out.flipbook` の `material_target` を `standalone` か `both` にすると作る。
   - パーティクル不要で、スタティックメッシュや板ポリに貼るだけで再生する。
@@ -278,7 +284,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | GPU レンダラが使えない | 理由を出して CPU に切り替わる。`-DVFX_BUILD_GPU=OFF` でも全体がビルドできる |
 | UE で `py` が見つからない | Python Editor Script Plugin を有効にしてエディタを再起動する |
 | ポイントキャッシュが取り込まれない | Houdini Niagara プラグインが必要 |
-| macOS で .vdb が取り込まれない | macOS 版の UE エディタの制限。Windows か Linux のエディタで取り込む。マテリアルは作られる |
+| macOS で .vdb が取り込まれない | macOS 版の UE エディタの制限。Windows か Linux のエディタで取り込む。マテリアルは作られる。エフェクトのボリュームのレイヤーは、`ue_output` を `flipbook` か `both` にすればフリップブックとして使える |
 | Finder から起動したアプリで相対パスがずれる | 作業フォルダがホームフォルダになるため。絶対パスを使う |
 | 重いシミュレーションでエージェントがタイムアウトする | クライアント側のツールのタイムアウトを延ばす |
 

@@ -38,6 +38,18 @@ enum Slot : int {
     kSlotSceneDbA = 63,   // decal albedo (rgb premultiplied, a = remaining base weight)
     kSlotSceneDbN = 64,   // decal normal (same)
     kSlotSceneDbE = 65,   // decal emissive (rgb), hit count (a)
+    // fx.volume layers (docs/spec/26-fx-volume.md §4.8). The numbers are per Resources keyspace:
+    // texture3D 66..68, table1D 69..70, target 69..71, image2D 66..67.
+    kSlotSceneVolLight = 66,   // texture3D: light transmittance of up to 4 lights (RGBA32F)
+    kSlotSceneVolAmbient = 67, // texture3D: sky (R) / ground (G) occlusion
+    kSlotSceneVolFire = 68,    // texture3D: fire light grid (RGB32F)
+    kSlotSceneVolRamp = 69,    // table1D: emission ramp
+    kSlotSceneVolBB = 70,      // table1D: black-body chroma
+    kSlotSceneVolEmit = 69,    // target: composite emission (rgb), transmittance (a)
+    kSlotSceneVolLT = 70,      // target: composite radiance (rgb), transmittance (a)
+    kSlotSceneVolBeer = 71,    // target: Beer map (first scattering depth, -end depth), blended with GL_MIN
+    kSlotSceneVolToonC = 66,   // image2D: resolved toon colour
+    kSlotSceneVolToonD = 67,   // image2D: toon surface depth
 };
 
 } // namespace vfx::gpu

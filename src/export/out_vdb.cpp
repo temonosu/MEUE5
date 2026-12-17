@@ -42,6 +42,15 @@ std::pair<std::string, json> maskFor(const std::string& channel) {
 
 json enumRef(const char* enumName, const char* member) { return json{{"enum", enumName}, {"members", json::array({member})}}; }
 
+// Edge of one voxel in metres (geometric mean of the three sizes; meta voxel_size is in cm in Unreal space).
+double voxelMetres(const json& meta) {
+    const json& v = meta["voxel_size"];
+    double p = 1;
+    for (int c = 0; c < 3; ++c) p *= std::abs(v[c].get<double>());
+    const double edge = std::cbrt(p);
+    return meta.value("units", std::string("cm")) == "cm" ? edge * 0.01 : edge;
+}
+
 // Volume-domain material for a Heterogeneous Volume actor (docs/spec/22-vdb.md §3.4), in the plan format the
 // import script executes (create_effect_material).
 json buildVdbMaterialPlan(const json& meta, float extinction) {
@@ -64,11 +73,12 @@ json buildVdbMaterialPlan(const json& meta, float extinction) {
     const std::string svt = node("MaterialExpressionSparseVolumeTextureSampleParameter", json{{"parameter_name", "SparseVolumeTexture"}}, -900, 0);
     nodes.back()["texture"] = json{{"asset", asset}, {"out_node", meta["node"]}, {"role", "sparse_volume"}, {"exported", true}};
     nodes.back()["texture_property"] = "sparse_volume_texture";
-    // Extinction = stored density x DensityScale (per cm).
+    // Extinction = stored density x DensityScale, per voxel: the Heterogeneous Volume renderer marches in the
+    // instance space of the frame transform, one unit per voxel (docs/spec/22-vdb.md §3.4, docs/spec/26-fx-volume.md §2.4).
     const auto [dPin, dMask] = maskFor(channels.value(densityGrid, std::string("A.r")));
     const std::string dm = node("MaterialExpressionComponentMask", dMask, -600, 0);
     link(svt, dPin, dm, "");
-    const float densityScale = (float)(extinction / 100.0 / (k > 0 ? k : 1.0));
+    const float densityScale = (float)(extinction * voxelMetres(meta) / (k > 0 ? k : 1.0));
     const std::string ds = node("MaterialExpressionScalarParameter", json{{"parameter_name", "DensityScale"}, {"default_value", densityScale}}, -600, 120);
     const std::string ext = node("MaterialExpressionMultiply", json::object(), -350, 40);
     link(dm, "", ext, "A");
@@ -107,8 +117,9 @@ json buildVdbMaterialPlan(const json& meta, float extinction) {
     plan["outputs"] = std::move(outputs);
     plan["features"] = features;
     json notes = json::array();
-    notes.push_back("Tune DensityScale (extinction per cm for a stored density of 1), SmokeAlbedo, FireColor and FireIntensity in a Material "
-                    "Instance; the defaults are not verified visually");
+    notes.push_back("Tune DensityScale (extinction per voxel for a stored density of 1 = extinction per metre x voxel size in metres; UE "
+                    "marches Heterogeneous Volumes in voxel units), SmokeAlbedo, FireColor and FireIntensity in a Material Instance; the "
+                    "defaults are not verified visually");
     const std::string fmtA = meta["svt_formats"].value("A", std::string());
     if (channels.value(densityGrid, std::string()) == "A.r" && fmtA == "unorm8")
         notes.push_back("UE stores the grid named density as 8-bit 0-1 values: it was written multiplied by " + fmt("%.6g", k) +

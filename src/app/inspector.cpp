@@ -116,6 +116,8 @@ void sceneTab(const Scene& sc) {
             ImGui::Text("%zu", it.geometry ? it.geometry->pointCount() : (size_t)0);
             ImGui::TableNextColumn();
             if (it.kind == SceneItemKind::Mesh && it.geometry) ImGui::Text("%zu", it.geometry->primCount());
+            else if (it.kind == SceneItemKind::Volume && it.volume && it.volume->density) // fx.volume (docs/spec/26)
+                ImGui::Text("%dx%dx%d vox", it.volume->density->nx, it.volume->density->ny, it.volume->density->nz);
             else ImGui::TextDisabled("-");
             ImGui::TableNextColumn();
             const SceneMaterial& m = it.material;
@@ -128,6 +130,7 @@ void sceneTab(const Scene& sc) {
                 ImGui::Text("tint %.2f %.2f %.2f %.2f  emissive %.2f", m.tint.x, m.tint.y, m.tint.z, m.tint.w, m.emissive);
                 if (m.erosionTexture) ImGui::Text("erosion %.2f (softness %.2f)", m.erosionThreshold, m.erosionSoftness);
                 if (m.distortionTexture) ImGui::Text("distortion %.3f", m.distortionStrength);
+                if (sceneFlowUse(m).any()) ImGui::Text("flow %.3f / %.2f s%s", m.flowStrength, m.flowPeriod, m.flowErosion ? " (erosion)" : "");
                 if (m.sixWayPositive && m.sixWayNegative) ImGui::TextUnformatted("six-way lighting");
                 if (m.depthFade > 0) ImGui::Text("depth fade %.2f m", m.depthFade);
                 ImGui::EndTooltip();

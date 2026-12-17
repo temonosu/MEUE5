@@ -66,7 +66,7 @@ void cookBeam(CookContext& ctx) {
     item.name = ctx.node().name;
     item.layerType = "beam";
     fx::finishRibbons(ctx, paths, lt, src, item);
-    fx::applyRibbonMaterial(ctx, item, lt, -1, 0, 1, 2);
+    fx::applyRibbonMaterial(ctx, item, lt, -1, 0, 1, 2, 3);
     ctx.setOutput(1, fx::bakeRibbonGeometry(item, ctx.v3("bake_view")));
     scene->items.push_back(std::move(item));
     ctx.setOutput(0, scene);
@@ -80,11 +80,12 @@ NodeTypeDef makeBeam() {
     d.description =
         "Effect layer: a beam between two points (laser, energy beam, electric arc; Niagara Dynamic Beam) drawn as camera-facing "
         "ribbons, with time-coherent noise jitter that keeps the endpoints pinned, several strands, sag, and a flicker mode that "
-        "holds each random shape for a few frames. Same width / colour / UV / material controls as fx.ribbon.";
-    d.inputs = {imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true)};
+        "holds each random shape for a few frames. Same width / colour / UV / material controls as fx.ribbon, including the flow map (flowing energy).";
+    d.inputs = {imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true), imageIn("flowmap", true)};
     d.inputs[0].help = "Base colour (RGBA) texture; u runs from start to end, v across the beam. Unconnected = soft band.";
     d.inputs[1].help = "Erosion (dissolve) texture; R is compared with erosion_over_life.";
     d.inputs[2].help = "Distortion texture: RG (0.5 = none) offsets the base and erosion UVs.";
+    d.inputs[3].help = "Flow map (RG = 0.5 + 0.5 v, +G = down; optional B = phase noise 0..1, img.flowmap): moves the base and / or erosion texture along the vectors (two-phase flow, flow_* parameters). Flipbooks and six-way maps are not flowed.";
     d.outputs = {sceneOut(), geoOut("geometry")};
     d.params = fx::timeParams(60);
     for (ParamDef p : {

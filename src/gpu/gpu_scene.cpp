@@ -17,6 +17,7 @@
 // Textures are sampled with texelFetch and a hand-written bilinear filter (same formula, wrap and mip chain
 // as Image::sample on the CPU), so texture lookups match to float rounding.
 #include "gpu/gpu_internal.h"
+#include "gpu/gpu_scene_volume.h"
 
 #if defined(VFX_GPU_HAS_GL)
 #include "core/parallel.h"
@@ -92,7 +93,7 @@ struct GVert {
     float a2[4]; // normal, front (1 / 0)
     float a3[4]; // uv, lod base, lod motion vectors
     float a4[4]; // colour
-    float a5[4]; // lod erosion, lod distortion, 0, 0
+    float a5[4]; // lod erosion, lod distortion, lod flow map (docs/spec/27), 0
 };
 struct Prim {
     GVert v[3];
@@ -113,6 +114,8 @@ struct ItemC {
     bool sprite = false, sixWay = false, translucent = false;
     int cols = 1, rows = 1;
     bool ribbon = false;
+    Tex flow;             // flow map (docs/spec/27), texture unit 8
+    SceneFlowUse flowUse;
 };
 
 struct LightC {
@@ -147,6 +150,7 @@ layout(location = 5) in vec4 a5;
 uniform vec2 uFull; // internal W, H
 out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vCol; out float vVd;
 flat out float vFrame; flat out float vFront; flat out ivec4 vLod;
+flat out int vLodF; // flow map LOD (docs/spec/27 §4.6)
 void main() {
     float w = 1.0 / a0.z;
     vec2 ndc = vec2(a0.x / uFull.x * 2.0 - 1.0, 1.0 - a0.y / uFull.y * 2.0);
@@ -154,6 +158,7 @@ void main() {
     vP = a1.xyz; vN = a2.xyz; vUv = a3.xy; vCol = a4; vVd = a0.w;
     vFrame = a1.w; vFront = a2.w;
     vLod = ivec4(int(a3.z), int(a3.w), int(a5.x), int(a5.y));
+    vLodF = int(a5.z);
 }
 )";
 
@@ -162,6 +167,13 @@ const char* kSceneFSCommon = R"(
 in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vCol; in float vVd;
 flat in float vFrame; flat in float vFront; flat in ivec4 vLod;
 uniform sampler2D uBase, uMv, uEroTex, uDist, uSixP, uSixN, uSceneCol, uOpDepth;
+// Flow map (docs/spec/27 §4.6): texture unit 8, LOD in vLodF.
+flat in int vLodF;
+uniform sampler2D uFlow;
+uniform ivec2 uFlowOn;  // base, erosion
+uniform int uFlowLevels;
+uniform vec4 uFlowUv;   // scale.xy, offset.xy
+uniform vec3 uFlowP;    // strength, phase, phase noise
 uniform ivec4 uHas;   // base, mv, erosion, distortion
 uniform ivec4 uLevels; // mip levels: base (six-way: positive), mv, erosion, distortion
 uniform int uSixNLevels;
@@ -238,6 +250,19 @@ vec4 flipbook(sampler2D s, int levels, bool useMv, float frame, vec2 luv, int lo
     }
     return mix(cellT(s, levels, uCols, uRows, i0, luv, lod, wrapLocal), cellT(s, levels, uCols, uRows, i1, luv, lod, wrapLocal), t);
 }
+// Flow map (docs/spec/27 §4): mirrors flowAt in scene_render.cpp.
+struct FlowS { vec2 F; float p0; float p1; float w; };
+FlowS flowAt() {
+    vec4 s = sampleT(uFlow, uFlowLevels, vUv * uFlowUv.xy + uFlowUv.zw, vLodF, true);
+    FlowS f;
+    f.F = vec2((s.x - 0.5) * 2.0, (s.y - 0.5) * 2.0) * uFlowP.x;
+    float c = uFlowP.y + uFlowP.z * s.z;
+    f.p0 = c - floor(c);
+    float c1 = c + 0.5;
+    f.p1 = c1 - floor(c1);
+    f.w = abs(2.0 * f.p0 - 1.0);
+    return f;
+}
 vec3 lighting(vec3 p, vec3 n) {
     vec3 sum = uAmbient;
     for (int i = 0; i < uNumLights; ++i) {
@@ -274,6 +299,8 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
     }
     vec2 uvb = vUv * uUv.xy + uUv.zw + dist;
     bool wrapLocal = !sprite;
+    FlowS fl = FlowS(vec2(0.0), 0.0, 0.0, 0.0);
+    if (uFlowOn.x != 0 || uFlowOn.y != 0) fl = flowAt();
     vec3 vc = vec3(1.0);
     float va = 1.0;
     if (uUseVC != 0) { vc = vCol.xyz; va = vCol.w; }
@@ -304,7 +331,11 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
         a = P.w * uTint.w * va;
     } else {
         vec4 base = vec4(1.0);
-        if (uHas.x != 0) {
+        if (uHas.x != 0 && uFlowOn.x != 0) {
+            vec4 A = flipbook(uBase, uLevels.x, uHas.y != 0 && uMvScale != 0.0, vFrame, uvb - fl.F * fl.p0, vLod.x, wrapLocal);
+            vec4 B = flipbook(uBase, uLevels.x, uHas.y != 0 && uMvScale != 0.0, vFrame, uvb - fl.F * fl.p1, vLod.x, wrapLocal);
+            base = A + (B - A) * fl.w;
+        } else if (uHas.x != 0) {
             base = flipbook(uBase, uLevels.x, uHas.y != 0 && uMvScale != 0.0, vFrame, uvb, vLod.x, wrapLocal);
         } else if (sprite) {
             float d = 2.0 * length(vUv - vec2(0.5));
@@ -320,7 +351,15 @@ bool shade(out vec3 c, out float a, out vec2 nview) {
         else c = c * uEmissive;
     }
     if (uHas.z != 0 && uEro.x > 0.0) {
-        float e = sampleT(uEroTex, uLevels.z, vUv * uEroUv.xy + uEroUv.zw + dist, vLod.z, true).x;
+        float e;
+        if (uFlowOn.y != 0) {
+            vec2 uve = vUv * uEroUv.xy + uEroUv.zw + dist;
+            float eA = sampleT(uEroTex, uLevels.z, uve - fl.F * fl.p0, vLod.z, true).x;
+            float eB = sampleT(uEroTex, uLevels.z, uve - fl.F * fl.p1, vLod.z, true).x;
+            e = eA + (eB - eA) * fl.w;
+        } else {
+            e = sampleT(uEroTex, uLevels.z, vUv * uEroUv.xy + uEroUv.zw + dist, vLod.z, true).x;
+        }
         float th = uEro.x;
         float mask = uEro.y > 0.0 ? smoothstepC(th, th + uEro.y, e) : (e >= th ? 1.0 : 0.0);
         a *= mask;
@@ -514,6 +553,10 @@ void main() {
 const char* kTransFSMain = R"(
 layout(location = 0, index = 0) out vec4 oCol;
 layout(location = 0, index = 1) out vec4 oK;
+#ifdef VFX_VOLUME_FOG
+uniform sampler2D uVolBeer, uVolLT; // units 9, 10: fx.volume Beer map and composite (docs/spec/26 §4.5)
+float volOneMinusExp(float y) { return y < 1e-3 ? y * (1.0 - y * (0.5 - y * (1.0 / 6.0))) : 1.0 - exp(-y); }
+#endif
 vec4 sceneAt(int x, int y) { // CPU pixel (y down) of the opaque copy
     return texelFetch(uSceneCol, ivec2(x, int(uFull.y) - 1 - y), 0);
 }
@@ -525,6 +568,26 @@ void main() {
     vec3 c; float a; vec2 nv;
     if (!shade(c, a, nv)) discard;
     if (uDepthFade > 0.0 && sd < 1e29) a *= sat((sd - d) / uDepthFade);
+#ifdef VFX_VOLUME_FOG
+    { // fog by the fx.volume layers in front of the fragment (docs/spec/26 §4.5, applyVolumeFog on the CPU)
+        vec2 vb = texelFetch(uVolBeer, pc, 0).xy;
+        float bA = vb.x, bB = -vb.y;
+        if (d > bA) {
+            vec4 lt = texelFetch(uVolLT, pc, 0);
+            float Tc = lt.a;
+            float Td = Tc, w = 1.0;
+            if (d < bB) {
+                float f = (d - bA) / (bB - bA);
+                float tau = -log(max(Tc, 1e-7));
+                Td = exp(-tau * f);
+                w = tau > 1e-9 ? sat(volOneMinusExp(tau * f) / volOneMinusExp(tau)) : f;
+            }
+            if (uBlend == 2) c *= Td;
+            else if (uBlend == 3) c = c * Td + lt.rgb * (sat(a) * w);
+            else c = c * Td + lt.rgb * w;
+        }
+    }
+#endif
     vec4 delta = vec4(0.0);
     if (uRefr > 0.0 && a > 0.0) {
         int W = int(uFull.x), H = int(uFull.y);
@@ -781,6 +844,8 @@ void SceneGl::setupItems() {
         c.mv = tex(it.material.motionVectors);
         c.ero = tex(it.material.erosionTexture);
         c.dist = tex(it.material.distortionTexture);
+        c.flowUse = sceneFlowUse(it.material);
+        if (c.flowUse.any()) c.flow = tex(it.material.flowTexture);
         c.sixP = tex(it.material.sixWayPositive);
         c.sixN = tex(it.material.sixWayNegative);
         c.sixWay = c.sixP.ok() && c.sixN.ok();
@@ -861,6 +926,7 @@ void SceneGl::emitPoly(const ItemC& ic, int idx, SV* poly, int n, float depth, f
         const int l1 = lodFor(ic.mv, (float)ic.cols, (float)ic.rows, m.uvScale);
         const int l2 = lodFor(ic.ero, 1, 1, m.erosionUvScale);
         const int l3 = lodFor(ic.dist, 1, 1, m.distortionUvScale);
+        const int lF = ic.flowUse.any() ? lodFor(ic.flow, 1, 1, m.flowUvScale) : 0;
         Prim pr;
         pr.item = idx;
         pr.depth = depth;
@@ -872,7 +938,7 @@ void SceneGl::emitPoly(const ItemC& ic, int idx, SV* poly, int n, float depth, f
             g.a2[0] = v.n.x; g.a2[1] = v.n.y; g.a2[2] = v.n.z; g.a2[3] = front ? 1.0f : 0.0f;
             g.a3[0] = v.uv.x; g.a3[1] = v.uv.y; g.a3[2] = (float)l0; g.a3[3] = (float)l1;
             g.a4[0] = v.col.x; g.a4[1] = v.col.y; g.a4[2] = v.col.z; g.a4[3] = v.col.w;
-            g.a5[0] = (float)l2; g.a5[1] = (float)l3; g.a5[2] = 0; g.a5[3] = 0;
+            g.a5[0] = (float)l2; g.a5[1] = (float)l3; g.a5[2] = (float)lF; g.a5[3] = 0;
         }
         out.push_back(pr);
     }
@@ -1144,8 +1210,9 @@ void SceneGl::setCommonUniforms(const Uniforms& U) const {
     glUniform4fv(U.loc("uLP"), kMaxLights, lp.data());
     glUniform4fv(U.loc("uLL"), kMaxLights, ll.data());
     glUniform4fv(U.loc("uLR"), kMaxLights, lr.data());
-    const char* names[8] = {"uBase", "uMv", "uEroTex", "uDist", "uSixP", "uSixN", "uSceneCol", "uOpDepth"};
-    for (int i = 0; i < 8; ++i) U.i(names[i], i);
+    const char* names[11] = {"uBase", "uMv", "uEroTex", "uDist", "uSixP", "uSixN", "uSceneCol", "uOpDepth", "uFlow",
+                             "uVolBeer", "uVolLT"}; // 9, 10: fx.volume fog (docs/spec/26 §4.8)
+    for (int i = 0; i < 11; ++i) U.i(names[i], i);
 }
 
 void SceneGl::setItemUniforms(const Uniforms& U, const ItemC& ic) const {
@@ -1156,6 +1223,9 @@ void SceneGl::setItemUniforms(const Uniforms& U, const ItemC& ic) const {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(GL_TEXTURE_2D, t[i]->ok() ? t[i]->tex : dummy_);
     }
+    // Unit 8: the flow map (docs/spec/27 §4.6); the dummy when the item has none.
+    glActiveTexture(GL_TEXTURE8);
+    glBindTexture(GL_TEXTURE_2D, ic.flow.ok() ? ic.flow.tex : dummy_);
     glActiveTexture(GL_TEXTURE0);
     const Tex& baseT = ic.sixWay ? ic.sixP : ic.base;
     glUniform4i(U.loc("uHas"), ic.base.ok() ? 1 : 0, ic.mv.ok() ? 1 : 0, ic.ero.ok() ? 1 : 0, ic.dist.ok() ? 1 : 0);
@@ -1184,6 +1254,11 @@ void SceneGl::setItemUniforms(const Uniforms& U, const ItemC& ic) const {
     U.f("uFresStr", m.fresnelStrength);
     U.f("uDepthFade", m.depthFade);
     U.f("uRefr", m.refraction);
+    glUniform2i(U.loc("uFlowOn"), ic.flowUse.base ? 1 : 0, ic.flowUse.erosion ? 1 : 0);
+    U.i("uFlowLevels", std::max(1, ic.flow.levels));
+    const bool flowOn = ic.flowUse.any();
+    U.v4("uFlowUv", flowOn ? Vec4(m.flowUvScale.x, m.flowUvScale.y, m.flowUvOffset.x, m.flowUvOffset.y) : Vec4(1, 1, 0, 0));
+    U.v3("uFlowP", flowOn ? Vec3(m.flowStrength, m.flowPhase, m.flowPhaseNoise) : Vec3(0));
 }
 
 // Draws the primitives of `order` in that order: consecutive primitives of one item share a draw call.
@@ -1341,6 +1416,7 @@ std::shared_ptr<Image> SceneGl::run() {
     setupView();
     setupItems();
     decals_ = setupDecals(s_, vp_, W_, H_);
+    SceneVolumesGl vols(res_, s_, camera_, w_, h_, ss_); // fx.volume layers (docs/spec/26 §4.8)
     std::vector<std::vector<Prim>> perItem(items_.size());
     for (size_t i = 0; i < items_.size(); ++i) {
         const SceneItem& it = *items_[i].item;
@@ -1371,7 +1447,7 @@ std::shared_ptr<Image> SceneGl::run() {
     const auto t1 = Clock::now();
     const float zero[4] = {0, 0, 0, 0};
     dummy_ = res_.image2D(kSlotSceneDummy, zero, 1, 1);
-    for (int u = 0; u < 8; ++u) {
+    for (int u = 0; u < 11; ++u) { // unit 8: flow map (docs/spec/27); 9, 10: volume fog (docs/spec/26)
         glActiveTexture(GL_TEXTURE0 + u);
         glBindTexture(GL_TEXTURE_2D, dummy_);
     }
@@ -1476,6 +1552,13 @@ std::shared_ptr<Image> SceneGl::run() {
     }
     glFinish();
     const double opaqueMs = msSince(t1);
+    double volumeMs = 0;
+    if (!vols.empty()) { // before the refraction copy and the translucent pass (docs/spec/26 §4.1)
+        const auto tv = Clock::now();
+        vols.draw(acc.fbo, vdT.color, dummy_);
+        glFinish();
+        volumeMs = msSince(tv);
+    }
 
     // --- translucent pass
     const auto t2 = Clock::now();
@@ -1492,12 +1575,17 @@ std::shared_ptr<Image> SceneGl::run() {
     }
     glBindFramebuffer(GL_FRAMEBUFFER, acc.fbo);
     if (!trans.empty()) {
-        glUseProgram(progT);
-        setCommonUniforms(Uniforms{progT});
+        // per_pixel volume ordering: the fog variant reads the volume composite (units 9, 10; docs/spec/26 §4.5).
+        const GLuint progTr = vols.fog() ? res_.program("scene-trans-vol", kSceneVS,
+                                                        (std::string("#version 410 core\n#define VFX_VOLUME_FOG 1\n") + kSceneFSCommon + kTransFSMain).c_str())
+                                         : progT;
+        glUseProgram(progTr);
+        setCommonUniforms(Uniforms{progTr});
+        if (vols.fog()) vols.bindFog();
         glEnable(GL_BLEND);
         glBlendEquation(GL_FUNC_ADD);
         glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC1_COLOR, GL_ONE, GL_ONE_MINUS_SRC1_ALPHA);
-        drawPrims(trans, progT);
+        drawPrims(trans, progTr);
         glBlendFunc(GL_ONE, GL_ZERO);
         blendNone();
         checkGl("scene translucent pass");
@@ -1613,6 +1701,9 @@ std::shared_ptr<Image> SceneGl::run() {
         st.primitives = prims_.size();
         st.sprites = spriteCount_;
         st.fragments = 0; // not counted on the GPU
+        st.volumeMs = volumeMs;
+        st.volumes = vols.count();
+        st.droppedVolumeLights = vols.droppedLights();
     }
     return out;
 }

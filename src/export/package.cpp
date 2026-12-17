@@ -956,12 +956,14 @@ json textureRef(const json& ref) {
 // Erosion mask of `e` (the material's "erosion" object) on the sample `s`.R against the threshold node `th`:
 // SmoothStep(th, th + ErosionSoftness, R), or Step(Y = th, X = R) when softness is 0, which is the preview's
 // e >= th (docs/spec/25-toon.md REQ-TOON-041; SmoothStep(th, th) would divide by zero in HLSL).
-std::string erosionMaskNode(MaterialPlan& p, const json& e, const std::string& s, const std::string& th, json& features) {
+// `sOut` is the output of `s` that holds the erosion value ("R" of the sample; "" for a flowed Lerp, docs/spec/27 §5.2).
+std::string erosionMaskNode(MaterialPlan& p, const json& e, const std::string& s, const std::string& th, json& features,
+                            const std::string& sOut = "R") {
     const float softness = jf(e, "softness", 0.1f);
     if (softness == 0.0f) {
         const std::string st = p.node("MaterialExpressionStep", json::object(), -700, 1400);
         p.link(th, "", st, "Y");
-        p.link(s, "R", st, "X");
+        p.link(s, sOut, st, "X");
         features.push_back("erosion_hard");
         return st;
     }
@@ -970,23 +972,23 @@ std::string erosionMaskNode(MaterialPlan& p, const json& e, const std::string& s
     const std::string ss = p.node("MaterialExpressionSmoothStep", json::object(), -700, 1400);
     p.link(th, "", ss, "Min");
     p.link(thMax, "", ss, "Max");
-    p.link(s, "R", ss, "Value");
+    p.link(s, sOut, ss, "Value");
     return ss;
 }
 
 // Edge band (before gating) for edge width node `width`: soft = 1 - saturate((R - th) / EdgeWidth); hard
 // (edge_mode "hard", toon dissolve) = 1 - Step(Y = th + EdgeWidth, X = R), a solid band R < th + EdgeWidth.
 std::string erosionBandNode(MaterialPlan& p, const json& e, const std::string& s, const std::string& th, const std::string& width,
-                            json& features) {
+                            json& features, const std::string& sOut = "R") {
     if (e.is_object() && e.value("edge_mode", std::string()) == "hard") {
         const std::string top = p.binary("MaterialExpressionAdd", th, "", width, "", -550, 1500);
         const std::string st = p.node("MaterialExpressionStep", json::object(), -400, 1500);
         p.link(top, "", st, "Y");
-        p.link(s, "R", st, "X");
+        p.link(s, sOut, st, "X");
         features.push_back("erosion_edge_hard");
         return p.unary("MaterialExpressionOneMinus", st, "", -100, 1500);
     }
-    const std::string diff = p.binary("MaterialExpressionSubtract", s, "R", th, "", -550, 1500);
+    const std::string diff = p.binary("MaterialExpressionSubtract", s, sOut, th, "", -550, 1500);
     const std::string q = p.binary("MaterialExpressionDivide", diff, "", width, "", -400, 1500);
     const std::string sat = p.unary("MaterialExpressionSaturate", q, "", -250, 1500);
     return p.unary("MaterialExpressionOneMinus", sat, "", -100, 1500);
@@ -1039,6 +1041,7 @@ struct StandaloneSpec {
 struct Timeline {
     std::string life, visible, lut0, lut1; // lut0 = particle colour RGBA, lut1 = (erosion threshold, frame, scale, 1)
     std::pair<std::string, std::string> frame;
+    std::string age; // te - LayerStart: seconds since the layer start (the flow-map clock, docs/spec/27 §5.2)
 };
 
 Timeline standaloneTimeline(MaterialPlan& p, const StandaloneSpec& sa) {
@@ -1066,6 +1069,7 @@ Timeline standaloneTimeline(MaterialPlan& p, const StandaloneSpec& sa) {
     p.link(useOvr, "", te, "Alpha");
     const std::string ls = p.scalar("LayerStart", sa.layerStart, x + 960, y + 120);
     const std::string tl = p.binary("MaterialExpressionSubtract", te, "", ls, "", x + 1120, y);
+    t.age = tl;
     const std::string ld = p.scalar("LayerDuration", std::max(1e-3f, sa.layerDuration), x + 1120, y + 120);
     const std::string life = p.binary("MaterialExpressionDivide", tl, "", ld, "", x + 1280, y);
     // Visible while 0 <= life <= 1.
@@ -1147,6 +1151,73 @@ CellUvs standaloneCells(MaterialPlan& p, const std::pair<std::string, std::strin
     return c;
 }
 
+// Two-phase flow map (docs/spec/27-flowmap.md §5.2), the preview's formula (§4): F = (FlowTex.RG - 0.5) x 2 x
+// FlowStrength, c = clock / FlowPeriod [+ FlowTex.B x FlowPhaseNoise], p0 = frac(c), p1 = frac(c + 0.5),
+// w = |2 p0 - 1|. The clock is world Time for particle materials and the effect clock (te - LayerStart) for
+// standalone ones. A target texture is sampled at uv' - o0 and uv' - o1 and the two are blended by w.
+struct FlowNodes {
+    std::string o0, o1, w; // offsets F p0 and F p1, blend weight
+};
+FlowNodes flowSetup(MaterialPlan& p, const json& flow, const json& ref, const TextureMetaMap& textures, const Timeline* standalone,
+                    json& features, json& notes) {
+    const int x = -3000, y = 2600;
+    FlowNodes r;
+    const std::string clock = standalone ? standalone->age : p.node("MaterialExpressionTime", json::object(), x, y);
+    const std::string period = p.scalar("FlowPeriod", std::max(0.01f, jf(flow, "period_s", 1.0f)), x, y + 120);
+    const std::string periodSafe = p.binaryConst("MaterialExpressionMax", period, "", 0.001f, x + 150, y + 120);
+    const std::string cycles = p.binary("MaterialExpressionDivide", clock, "", periodSafe, "", x + 300, y);
+    auto uv = uvChain(p, jv(flow, "uv_scale", json()), jv(flow, "uv_scroll", json()), y + 300, {});
+    const std::string ft = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "FlowTex"}}, x + 300, y + 300);
+    p.texture(ft, textureRef(ref));
+    p.link(uv.first, uv.second, ft, "UVs");
+    const std::string rg = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", true}, {"b", false}, {"a", false}}, x + 500, y + 300);
+    p.link(ft, "RGB", rg, "");
+    const std::string centred = p.binaryConst("MaterialExpressionSubtract", rg, "", 0.5f, x + 650, y + 300);
+    const std::string strength = p.scalar("FlowStrength", jf(flow, "strength", 0.15f), x + 650, y + 420);
+    const std::string twice = p.binaryConst("MaterialExpressionMultiply", strength, "", 2.0f, x + 800, y + 420);
+    const std::string F = p.binary("MaterialExpressionMultiply", centred, "", twice, "", x + 950, y + 300);
+    std::string c = cycles;
+    const float noise = jf(flow, "phase_noise", 0.0f);
+    if (noise != 0.0f) {
+        const std::string pn = p.scalar("FlowPhaseNoise", noise, x + 500, y + 520);
+        const std::string nb = p.binary("MaterialExpressionMultiply", ft, "B", pn, "", x + 650, y + 520);
+        c = p.binary("MaterialExpressionAdd", cycles, "", nb, "", x + 800, y);
+        features.push_back("flow_phase_noise");
+    }
+    const std::string p0 = p.unary("MaterialExpressionFrac", c, "", x + 950, y);
+    const std::string half = p.binaryConst("MaterialExpressionAdd", c, "", 0.5f, x + 950, y + 100);
+    const std::string p1 = p.unary("MaterialExpressionFrac", half, "", x + 1100, y + 100);
+    const std::string twoP0 = p.binaryConst("MaterialExpressionMultiply", p0, "", 2.0f, x + 1100, y);
+    const std::string centP0 = p.binaryConst("MaterialExpressionSubtract", twoP0, "", 1.0f, x + 1250, y);
+    r.w = p.unary("MaterialExpressionAbs", centP0, "", x + 1400, y);
+    r.o0 = p.binary("MaterialExpressionMultiply", F, "", p0, "", x + 1250, y + 300);
+    r.o1 = p.binary("MaterialExpressionMultiply", F, "", p1, "", x + 1250, y + 400);
+    notes.push_back(standalone ? "flow map: the phase runs on the effect clock (te - LayerStart) / FlowPeriod, as in the preview; a looping effect "
+                                 "jumps at the loop unless EffectDuration is a multiple of FlowPeriod"
+                               : "flow map: the phase runs on world Time / FlowPeriod (the preview starts it at the layer start: the same "
+                                 "motion with a different phase)");
+    // Texture settings that break the RG decode (docs/spec/27 §5.3).
+    const std::string asset = ref.value("asset", std::string());
+    const auto it = textures.find(asset);
+    if (it != textures.end() && it->second.is_object()) {
+        const json& m = it->second;
+        const std::string comp = m.value("compression", std::string("default"));
+        if (m.value("srgb", false)) notes.push_back("flow texture " + asset + " is sRGB: export it with srgb false (role flow) so RG decodes linearly");
+        if (comp == "normalmap" || comp == "grayscale" || comp == "alpha")
+            notes.push_back("flow texture " + asset + " has compression " + comp + ", which breaks the RG decode (sampler type Normal / Grayscale / "
+                            "Alpha): use compression bc7");
+        else if (comp == "default" || comp == "masks")
+            notes.push_back("flow texture " + asset + " has compression " + comp + ": BC1 quantises RG (a still area drifts); prefer compression "
+                            "bc7 or vector_displacement");
+        if (m.value("address", std::string("wrap")) == "clamp")
+            notes.push_back("flow texture " + asset + " has address clamp but the preview wraps the flow lookup: use address wrap");
+        if (m.contains("channels") && m["channels"].is_number() && m["channels"].get<int>() < 3)
+            notes.push_back("flow texture " + asset + " is written with " + std::to_string(m["channels"].get<int>()) +
+                            " channel(s): the flow needs RG (and B for the phase noise); export channels rgb");
+    }
+    return r;
+}
+
 json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, const StandaloneSpec* sa = nullptr) {
     const json mat = jv(layer, "material", json::object());
     const json tex = jv(layer, "textures", json::object());
@@ -1220,6 +1291,14 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
     const bool hasMv = flip && mat.value("motion_vectors", false) && tex.contains("motion_vectors");
     const bool sixWay = mat.value("six_way", false) && tex.contains("sixway_positive") && tex.contains("sixway_negative");
     const int cellCount = sa && sa->cells > 0 ? sa->cells : cols * rows;
+    // Flow map (docs/spec/27 §5.2): moves the single-image base and / or the erosion lookup. Its nodes exist only
+    // when it is on, so plans without a flow map keep their node ids.
+    const json flowJ = jv(mat, "flow", json());
+    const bool hasFlow = flowJ.is_object() && tex.contains("flow");
+    const bool flowBase = hasFlow && flowJ.value("base", false) && hasTex && !flip && !sixWay;
+    const bool flowEro = hasFlow && flowJ.value("erosion", false) && mat.contains("erosion") && tex.contains("erosion");
+    FlowNodes fl;
+    if (flowBase || flowEro) fl = flowSetup(p, flowJ, tex["flow"], textures, sa ? &tl : nullptr, features, notes);
     // Standalone flipbook sample: cell A (and B, cross-faded by the frame's fraction when blending).
     // Returns the node; *rgbOut / *aOut receive the output names of its colour and alpha.
     auto flipSample = [&](const CellUvs& cu, const char* param, const json& ref, bool blend, int x, int y, std::string* rgbOut, std::string* aOut) {
@@ -1362,13 +1441,38 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         if (meshLike) notes.push_back("mesh flipbook: set Sub Image Size on the Niagara mesh renderer so ParticleSubUV gets the cell");
     } else if (hasTex) {
         auto uv = uvChain(p, jv(mat, "uv_scale", json()), jv(mat, "uv_scroll", json()), 0, dist, jv(mat, "uv_offset", json()));
-        const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -1000, 0);
-        p.texture(s, textureRef(tex["color"]));
-        p.link(uv.first, uv.second, s, "UVs");
-        colN = s;
-        colO = "RGB";
-        alphaN = s;
-        alphaO = "A";
+        if (flowBase) {
+            // Two BaseTex lookups at uv' - F p0 and uv' - F p1, blended by w (docs/spec/27 §5.2).
+            const std::string ua = p.binary("MaterialExpressionSubtract", uv.first, uv.second, fl.o0, "", -1150, -150);
+            const std::string ub = p.binary("MaterialExpressionSubtract", uv.first, uv.second, fl.o1, "", -1150, 150);
+            const std::string sa0 = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -1000, -150);
+            p.texture(sa0, textureRef(tex["color"]));
+            p.link(ua, "", sa0, "UVs");
+            const std::string sb0 = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -1000, 150);
+            p.texture(sb0, textureRef(tex["color"]));
+            p.link(ub, "", sb0, "UVs");
+            const std::string l = p.node("MaterialExpressionLinearInterpolate", json::object(), -800, 0);
+            p.link(sa0, "RGBA", l, "A");
+            p.link(sb0, "RGBA", l, "B");
+            p.link(fl.w, "", l, "Alpha");
+            const std::string rgb = p.node("MaterialExpressionComponentMask", {{"r", true}, {"g", true}, {"b", true}, {"a", false}}, -650, 0);
+            p.link(l, "", rgb, "");
+            const std::string al = p.node("MaterialExpressionComponentMask", {{"r", false}, {"g", false}, {"b", false}, {"a", true}}, -650, 100);
+            p.link(l, "", al, "");
+            colN = rgb;
+            colO = "";
+            alphaN = al;
+            alphaO = "";
+            features.push_back("flow_map");
+        } else {
+            const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "BaseTex"}}, -1000, 0);
+            p.texture(s, textureRef(tex["color"]));
+            p.link(uv.first, uv.second, s, "UVs");
+            colN = s;
+            colO = "RGB";
+            alphaN = s;
+            alphaO = "A";
+        }
         features.push_back("texture");
         const json sc = jv(mat, "uv_scroll", json());
         if (sc.is_array() && sc.size() >= 2 && (sc[0].get<float>() != 0 || sc[1].get<float>() != 0)) features.push_back("uv_scroll");
@@ -1430,9 +1534,28 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
     if (mat.contains("erosion") && tex.contains("erosion")) {
         const json e = mat["erosion"];
         auto uv = uvChain(p, jv(e, "uv_scale", json()), jv(e, "uv_scroll", json()), 1300, dist);
-        const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1300);
-        p.texture(s, textureRef(tex["erosion"]));
-        p.link(uv.first, uv.second, s, "UVs");
+        std::string s, sOut = "R"; // the erosion value: ErosionTex.R, or the blend of two flowed lookups
+        if (flowEro) {
+            // Two ErosionTex lookups at uv' - F p0 and uv' - F p1; their R blended by w (docs/spec/27 §5.2).
+            const std::string ea = p.binary("MaterialExpressionSubtract", uv.first, uv.second, fl.o0, "", -1350, 1250);
+            const std::string eb = p.binary("MaterialExpressionSubtract", uv.first, uv.second, fl.o1, "", -1350, 1350);
+            const std::string xa = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1250);
+            p.texture(xa, textureRef(tex["erosion"]));
+            p.link(ea, "", xa, "UVs");
+            const std::string xb = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1350);
+            p.texture(xb, textureRef(tex["erosion"]));
+            p.link(eb, "", xb, "UVs");
+            s = p.node("MaterialExpressionLinearInterpolate", json::object(), -1050, 1300);
+            p.link(xa, "R", s, "A");
+            p.link(xb, "R", s, "B");
+            p.link(fl.w, "", s, "Alpha");
+            sOut = "";
+            features.push_back("flow_erosion");
+        } else {
+            s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1300);
+            p.texture(s, textureRef(tex["erosion"]));
+            p.link(uv.first, uv.second, s, "UVs");
+        }
         // Threshold = Dynamic Parameter Param1 (driven by Niagara from curves.erosion_threshold; standalone: row 1 R
         // of the curves texture, else an Erode parameter) + ErodeOffset (instance preview).
         std::pair<std::string, std::string> thSrc;
@@ -1441,7 +1564,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         else thSrc = {p.scalar("Erode", 0.0f, -1200, 1550), ""};
         const std::string bias = p.scalar("ErodeOffset", 0.0f, -1200, 1700);
         const std::string th = p.binary("MaterialExpressionAdd", thSrc.first, thSrc.second, bias, "", -1000, 1600);
-        const std::string ss = erosionMaskNode(p, e, s, th, features);
+        const std::string ss = erosionMaskNode(p, e, s, th, features, sOut);
         // Threshold <= 0 disables erosion, as in the preview (docs/spec/19 REQ-FX-006): on = Step(1e-6, th),
         // mask = Lerp(1, smoothstep, on), and the edge band is multiplied by `on` too.
         const std::string on = p.node("MaterialExpressionStep", {{"const_y", 1e-6f}}, -850, 1850);
@@ -1454,7 +1577,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         const float ew = jf(e, "edge_width", 0.0f);
         if (ew > 0) {
             const std::string width = p.scalar("EdgeWidth", ew, -700, 1600);
-            const std::string band = erosionBandNode(p, e, s, th, width, features);
+            const std::string band = erosionBandNode(p, e, s, th, width, features, sOut);
             const std::string masked = p.binary("MaterialExpressionMultiply", band, "", gated, "", 50, 1450);
             const std::string maskedOn = p.binary("MaterialExpressionMultiply", masked, "", on, "", 120, 1500);
             const json ec = jv(e, "edge_color", json::array({0, 0, 0}));
@@ -1812,6 +1935,33 @@ void appendRibbonEditorChecks(json& meta) {
                     "engine versions) and the jitter against the preview");
 }
 
+// Extra editor checks for effects with fx.volume layers (docs/spec/26-fx-volume.md §5.4); nothing otherwise.
+void appendVolumeEditorChecks(json& meta) {
+    if (!meta.is_object() || !meta.contains("layers") || !meta["layers"].is_array() || !meta.contains("editor_checks")) return;
+    bool any = false, vdb = false, flip = false;
+    for (const json& L : meta["layers"]) {
+        if (!L.is_object() || L.value("type", std::string()) != "volume") continue;
+        any = true;
+        const json v = L.value("volume", json::object());
+        vdb = vdb || v.contains("vdb");
+        flip = flip || v.contains("flipbook_layer");
+    }
+    if (!any) return;
+    json& c = meta["editor_checks"];
+    if (vdb) {
+        c.push_back("volume layers: each M_VDB_FX_* material compiles (Material Domain Volume, Additive, Used with Heterogeneous Volumes)");
+        c.push_back("volume layers: the VDB_FX_* Sparse Volume Texture imports (Windows / Linux editor) with the frame count of the layer's vdb.frames");
+        c.push_back("volume layers: the Heterogeneous Volume actor matches the preview's position and size (volume.placement)");
+        c.push_back("volume layers: the density looks like the preview at the DensityScale default (extinction per voxel)");
+        c.push_back("volume layers: Project Settings > Rendering > Heterogeneous Volumes > Composite with Translucency matches volume.translucency_mode");
+        c.push_back("volume layers: point lights fall off differently (UE inverse square vs the preview's (1 - d / r)^2); the volume gets no "
+                    "ambient light unless r.HeterogeneousVolumes.IndirectLighting is on");
+    }
+    if (flip)
+        c.push_back("volume flipbook layers (*_Flipbook): the camera-facing sprite has the lighting baked in; it reads correctly only from "
+                    "around the preview camera's direction");
+}
+
 // material_target of out.effect / out.flipbook: particles (default), standalone or both.
 std::string materialTarget(const json& meta) {
     const std::string t = meta.is_object() ? meta.value("material_target", std::string("particles")) : std::string("particles");
@@ -1823,6 +1973,8 @@ json buildEffectMaterialPlans(const json& effectMeta, const TextureMetaMap& text
     if (!effectMeta.is_object() || !effectMeta.contains("layers") || !effectMeta["layers"].is_array()) return plans;
     const std::string target = materialTarget(effectMeta);
     for (const json& L : effectMeta["layers"]) {
+        // Volume layers: the material comes with their sparse_volume entry (docs/spec/26-fx-volume.md §5.2).
+        if (L.value("type", std::string()) == "volume") continue;
         if (L.value("type", std::string()) == "decal") { // one Deferred Decal material whatever the target (docs/spec/24 §5.2)
             plans.push_back(decalMaterialPlan(L, textures, effectMeta));
             continue;
@@ -1917,6 +2069,7 @@ json buildExportManifest(const std::string& directory, const ProjectSettings& se
             e["meta"]["editor_checks"] = effectEditorChecks();
             appendRibbonEditorChecks(e["meta"]);
             appendDecalEditorChecks(e["meta"]);
+            appendVolumeEditorChecks(e["meta"]);
         }
         list.push_back(std::move(e));
     }

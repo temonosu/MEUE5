@@ -45,6 +45,7 @@ void cookSprite(CookContext& ctx) {
     m.sources.erosion = ero ? fx::upstreamName(ctx, 2) : "";
     m.sources.sixWayPositive = fx::upstreamName(ctx, 3);
     m.sources.sixWayNegative = fx::upstreamName(ctx, 4);
+    fx::applyFlow(ctx, m, lt, 5);
     item.sortPriority = ctx.i("sort_priority");
     item.aspect = std::max(1e-3f, ctx.f("aspect"));
     if (ctx.menuIs("facing", "velocity")) item.facing = SpriteFacing::Velocity;
@@ -91,15 +92,16 @@ NodeTypeDef makeSprite() {
     d.description =
         "Effect layer: one or more billboards showing an image or a SubUV flipbook (fireball, flash, smoke puff, glow) with size, "
         "colour, alpha and emissive over the layer's life, blend mode, soft-particle depth fade and optional erosion, motion-vector "
-        "frame blending and six-way lighting. Outputs a scene; combine layers with fx.merge, time them with start_frame / "
+        "frame blending, six-way lighting and a flow map that moves the texture (fluid motion). Outputs a scene; combine layers with fx.merge, time them with start_frame / "
         "fx.timeshift and view them with fx.scene or img.renderscene.";
     d.inputs = {imageIn("texture", true), imageIn("motion_vectors", true), imageIn("erosion", true), imageIn("sixway_positive", true),
-                imageIn("sixway_negative", true)};
+                imageIn("sixway_negative", true), imageIn("flowmap", true)};
     d.inputs[0].help = "Colour (RGBA) image or flipbook atlas; unconnected = soft disc.";
     d.inputs[1].help = "Motion-vector atlas of the flipbook (out.flipbook layout) for motion-vector frame blending.";
     d.inputs[2].help = "Erosion (dissolve) texture; its R channel is compared with erosion_over_life.";
     d.inputs[3].help = "Six-way lightmap (R right, G up, B back, A opacity), img.rendervolume sixway_positive flipbook.";
     d.inputs[4].help = "Six-way lightmap (R left, G down, B front, A emission), img.rendervolume sixway_negative flipbook.";
+    d.inputs[5].help = "Flow map (RG = 0.5 + 0.5 v, +G = down; optional B = phase noise 0..1, img.flowmap): moves the base and / or erosion texture along the vectors (two-phase flow, flow_* parameters). Flipbooks and six-way maps are not flowed.";
     d.outputs = {sceneOut()};
     d.params = fx::timeParams(30);
     for (ParamDef p : {
@@ -125,6 +127,7 @@ NodeTypeDef makeSprite() {
     for (ParamDef& p : fx::flipbookParams(false)) d.params.push_back(std::move(p));
     d.params.push_back(P::Float("frame_random", 0).range(0, 64).minHard(0).tip("Random whole-cell offset per billboard (0..value cells)."));
     for (ParamDef& p : fx::erosionParams()) d.params.push_back(std::move(p));
+    for (ParamDef& p : fx::flowParams()) d.params.push_back(std::move(p));
     d.params.push_back(P::Color("emission_color", 1, 0.45, 0.1, 1).tip("Six-way: colour of the emission stored in sixway_negative.A."));
     d.params.push_back(P::Float("refraction", 0).range(0, 0.5).hardRange(0, 10)
                            .tip("Heat haze: shifts the opaque scene behind the sprite (fraction of 0.1 x image height per unit)."));

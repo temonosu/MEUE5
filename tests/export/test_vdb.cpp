@@ -1070,9 +1070,13 @@ TEST_CASE("REQ-VDB-014: out.vdb material plan for a Heterogeneous Volume") {
     CHECK(svt["texture"]["asset"] == "VDB_Fire");
     CHECK(svt["texture"]["out_node"] == "vdb_out");
     CHECK(outputProps(plan) == std::set<std::string>{"MP_SUBSURFACE_COLOR", "MP_BASE_COLOR", "MP_EMISSIVE_COLOR"});
-    // DensityScale = extinction / 100 / k.
+    // DensityScale = extinction x voxel edge (m) / k: extinction per voxel, the unit of UE's Heterogeneous Volume march
+    // (docs/spec/22-vdb.md §3.4). voxel_size is in cm in Unreal space.
     const json ds = nodeWith(plan, "MaterialExpressionScalarParameter", "DensityScale");
-    CHECK(ds["props"]["default_value"].get<double>() == doctest::Approx(30.0 / 100.0 / meta["density_scale"].get<double>()).epsilon(1e-5));
+    const json vs = meta["voxel_size"];
+    const double voxelM = std::cbrt(vs[0].get<double>() * vs[1].get<double>() * vs[2].get<double>()) / 100.0;
+    CHECK(voxelM > 0);
+    CHECK(ds["props"]["default_value"].get<double>() == doctest::Approx(30.0 * voxelM / meta["density_scale"].get<double>()).epsilon(1e-5));
     // Masks follow svt_channels: density A.r, flame (preferred over temperature) B.g.
     std::vector<json> masks;
     for (const json& n : plan["nodes"])

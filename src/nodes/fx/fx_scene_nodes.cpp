@@ -182,6 +182,7 @@ void cookScene(CookContext& ctx) {
     e.groundHeight = ctx.f("ground_height");
     e.groundColor = ctx.v4("ground_color").xyz();
     e.groundSize = std::max(0.01f, ctx.f("ground_size"));
+    e.volumeBehindTranslucency = !ctx.menuIs("volume_translucency", "per_pixel"); // docs/spec/26-fx-volume.md §4.5
     ScenePost& p = out->post;
     p.exposure = std::clamp(ctx.f("exposure"), -32.0f, 32.0f);
     p.bloomIntensity = std::max(0.0f, ctx.f("bloom_intensity"));
@@ -243,6 +244,11 @@ NodeTypeDef makeScene() {
         P::Float("camera_pitch", 10).hardRange(-89, 89).tip("Suggested camera pitch in degrees (positive looks down)."),
         P::Float("camera_distance", 7).range(0.5, 50).minHard(0.01).tip("Suggested camera distance in metres."),
         P::Float("camera_fov", 40).hardRange(1, 170).tip("Suggested vertical field of view in degrees."),
+        P::Menu("volume_translucency", {"behind_translucency", "per_pixel"}, 0)
+            .tip("How fx.volume layers order with translucent layers (docs/spec/26-fx-volume.md). behind_translucency = UE's default "
+                 "project settings: translucent layers draw over the volumes whatever their depth. per_pixel = each translucent "
+                 "pixel is fogged by the volume in front of it; matches UE only with Project Settings > Rendering > Heterogeneous "
+                 "Volumes > Composite with Translucency on (r.Translucency.HeterogeneousVolumes=1, restart)."),
     };
     d.cook = cookScene;
     return d;

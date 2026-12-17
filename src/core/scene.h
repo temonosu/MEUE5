@@ -16,7 +16,9 @@
 #include "core/geometry.h"
 #include "core/image.h"
 #include "core/math.h"
+#include "core/scene_volume.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,7 @@ enum class SceneItemKind : uint8_t {
     Sprites,  // one quad per point of `geometry` (every point, whether or not it is used by a primitive)
     Ribbons,  // one camera/normal/side-facing strip per polyline of geometry (docs/spec/23-ribbons.md §3)
     Decal,    // unit box [-0.5,0.5]^3 (transform) projected onto opaque receivers (docs/spec/24-decals.md §4); geometry unused
+    Volume,   // ray-marched density volume (docs/spec/26-fx-volume.md); geometry unused, data in SceneItem::volume
 };
 
 enum class SpriteFacing : uint8_t {
@@ -54,6 +57,7 @@ enum class RibbonFacing : uint8_t {
 struct SceneSourceRefs {
     std::string texture, motionVectors, erosion, distortion, sixWayPositive, sixWayNegative, geometry, instanceMesh;
     std::string decalNormal, decalEmissive;
+    std::string flow; // flow map (docs/spec/27-flowmap.md)
 };
 
 // Decal-only material terms (docs/spec/24-decals.md §3.4 / §4). The base colour / alpha come from
@@ -109,6 +113,19 @@ struct SceneMaterial {
     Vec2 distortionUvOffset{0, 0}, distortionUvScale{1, 1};
     Vec2 distortionUvScroll{0, 0}; // export only
 
+    // Flow map (docs/spec/27-flowmap.md): `flowTexture` RG (0.5 = still) moves the base and / or erosion texture
+    // along its vectors with two-phase flow: F = (RG - 0.5) * 2 * flowStrength, phases p0 = frac(c), p1 = frac(c + 0.5)
+    // with c = flowPhase + flowPhaseNoise * B, two lookups at uv' - F * p0 and uv' - F * p1 blended by |2 p0 - 1|.
+    // Active only as sceneFlowUse() below says (a texture is connected and flowStrength != 0).
+    ImagePtr flowTexture;
+    float flowStrength = 0.0f;
+    float flowPeriod = 1.0f;     // export only: seconds per cycle (flowPhase is already evaluated)
+    float flowPhase = 0.0f;      // frac(age / period), in [0, 1)
+    float flowPhaseNoise = 0.0f; // cycles of phase offset at B = 1
+    Vec2 flowUvOffset{0, 0}, flowUvScale{1, 1}; // flow lookup: uv * flowUvScale + flowUvOffset
+    Vec2 flowUvScroll{0, 0};     // export only
+    bool flowBase = true, flowErosion = false; // flow_target: base, erosion or both
+
     float fresnelPower = 0.0f;    // > 0: f = pow(1 - |N.V|, power); alpha *= lerp(1, f, s) for s = fresnelStrength >= 0
     float fresnelStrength = 0.0f; // negative: alpha *= lerp(1, 1 - f, -s) (fades the silhouette instead of the centre)
     float depthFade = 0.0f;       // metres over which the item fades where it meets opaque geometry (soft particles)
@@ -121,6 +138,22 @@ struct SceneMaterial {
 
     SceneSourceRefs sources; // export only
 };
+
+// Which lookups of a material the flow map moves (docs/spec/27-flowmap.md §4.5). The CPU and GPU renderers and
+// out.effect all use this one predicate; when it says nothing, they run exactly the code they ran without flow maps.
+// The base is flowed only for a single image (not a flipbook, not six-way), erosion only with an erosion texture.
+struct SceneFlowUse {
+    bool base = false, erosion = false;
+    bool any() const { return base || erosion; }
+};
+inline SceneFlowUse sceneFlowUse(const SceneMaterial& m) {
+    SceneFlowUse u;
+    if (!m.flowTexture || m.flowTexture->empty() || !std::isfinite(m.flowStrength) || m.flowStrength == 0.0f) return u;
+    const bool sixWay = m.sixWayPositive && m.sixWayNegative;
+    u.base = m.flowBase && m.texture && !m.texture->empty() && !sixWay && std::max(1, m.subUVColumns) * std::max(1, m.subUVRows) <= 1;
+    u.erosion = m.flowErosion && m.erosionTexture && !m.erosionTexture->empty();
+    return u;
+}
 
 // Ribbon / beam layer description for out.effect (export only; docs/spec/23-ribbons.md §5).
 struct SceneRibbonInfo {
@@ -135,7 +168,7 @@ struct SceneRibbonInfo {
 
 struct SceneItem {
     std::string name;      // the layer's node name (shown in summaries, FX_<name>.json layer name)
-    std::string layerType; // export only: "sprite" | "particles" | "mesh" | "ribbon" | "beam" | "decal" | "" (other producers)
+    std::string layerType; // export only: "sprite" | "particles" | "mesh" | "ribbon" | "beam" | "decal" | "volume" | "" (other producers)
     SceneItemKind kind = SceneItemKind::Mesh;
     // Mesh: polygons with P, N, uv, Cd, Alpha. Sprites: points with P, pscale, Cd, Alpha, v, spriterot, frame.
     GeometryPtr geometry;
@@ -153,6 +186,8 @@ struct SceneItem {
     // Decal: the item has no geometry; transform maps the unit box [-0.5,0.5]^3 to the world (+X = u,
     // +Z = v, -Y = projection direction). material.texture / tint / erosion / emissionColor / emissive apply.
     SceneDecal decal;
+    // Volume: transform maps the density's local space (its own bounds) to the world (docs/spec/26-fx-volume.md §3.3).
+    std::shared_ptr<const SceneVolume> volume;
 };
 
 // Name of an item kind in summaries and FX_<name>.json ("kind").
@@ -161,6 +196,7 @@ inline const char* sceneItemKindName(SceneItemKind k) {
         case SceneItemKind::Sprites: return "sprites";
         case SceneItemKind::Ribbons: return "ribbons";
         case SceneItemKind::Decal: return "decal";
+        case SceneItemKind::Volume: return "volume";
         default: return "mesh";
     }
 }
@@ -185,6 +221,7 @@ struct SceneEnvironment {
     float groundHeight = 0.0f;
     Vec3 groundColor{0.18f, 0.18f, 0.19f};
     float groundSize = 20.0f;                     // metres (square, centred under the content)
+    bool volumeBehindTranslucency = true;         // fx.scene volume_translucency (docs/spec/26-fx-volume.md §4.5): true = UE default
 };
 
 struct ScenePost {

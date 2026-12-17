@@ -70,7 +70,7 @@ inline std::vector<ParamDef> ribbonPathParams() {
     };
 }
 
-// Material: blend, look, erosion and distortion parameters (fx.mesh vocabulary, no fresnel / flipbook).
+// Material: blend, look, erosion, distortion and flow-map parameters (fx.mesh vocabulary, no fresnel / flipbook).
 inline std::vector<ParamDef> ribbonMaterialParams() {
     std::vector<ParamDef> v{
         blendParam(2),
@@ -82,6 +82,7 @@ inline std::vector<ParamDef> ribbonMaterialParams() {
     };
     for (ParamDef& p : lookParams()) v.push_back(std::move(p));
     for (ParamDef& p : erosionParams()) v.push_back(std::move(p));
+    for (ParamDef& p : flowParams()) v.push_back(std::move(p));
     return v;
 }
 
@@ -205,7 +206,8 @@ inline RibbonFacingDefaults ribbonFacingDefaults(const CookContext& ctx) {
 }
 
 // Step 4 of §3.4: the material (fx.mesh semantics, always two-sided, vertex colour on).
-inline void applyRibbonMaterial(CookContext& ctx, SceneItem& item, const LayerTime& lt, int portGeo, int portTex, int portEro, int portDist) {
+inline void applyRibbonMaterial(CookContext& ctx, SceneItem& item, const LayerTime& lt, int portGeo, int portTex, int portEro, int portDist,
+                                int portFlow = -1) {
     ImagePtr tex = optImage(ctx, portTex), ero = optImage(ctx, portEro), dist = optImage(ctx, portDist);
     SceneMaterial& m = item.material;
     m.blend = blendFromMenu(ctx);
@@ -239,6 +241,7 @@ inline void applyRibbonMaterial(CookContext& ctx, SceneItem& item, const LayerTi
     m.sources.texture = tex ? upstreamName(ctx, portTex) : "";
     m.sources.erosion = ero ? upstreamName(ctx, portEro) : "";
     m.sources.distortion = dist ? upstreamName(ctx, portDist) : "";
+    if (portFlow >= 0) applyFlow(ctx, m, lt, portFlow);
 }
 
 // Output 1 ("geometry"): the ribbons as quads facing a fixed view (bake_view for camera facing), in the

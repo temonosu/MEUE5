@@ -140,6 +140,23 @@ inline void applyErosion(const CookContext& ctx, SceneMaterial& m, float t, floa
     m.erosionUvOffset = m.erosionUvScroll * age;
 }
 
+// Flow-map parameters (fx.sprite, fx.mesh, fx.ribbon, fx.beam; docs/spec/27-flowmap.md §3).
+inline std::vector<ParamDef> flowParams() {
+    return {
+        P::Float("flow_strength", 0.15).range(0, 0.5).hardRange(-10, 10)
+            .tip("Flow map: UV distance the texture moves along the flow vectors per flow_period at |v| = 1 (two-phase flow; "
+                 "negative reverses it). Needs a texture on the flowmap input; 0 = off."),
+        P::Float("flow_period", 1).range(0.25, 8).hardRange(0.01, 10000)
+            .tip("Seconds of one flow cycle: each of the two phases moves for one period and restarts, cross-faded with the other."),
+        P::Float("flow_phase_noise", 0).range(0, 1).hardRange(0, 16)
+            .tip("Phase offset in cycles at B = 1 of the flow map: breaks up the cross-fade pulse (needs a B channel, img.flowmap phase_noise)."),
+        P::Menu("flow_target", {"base", "erosion", "both"}, 0)
+            .tip("Which lookups the flow moves: the base colour texture, the erosion texture, or both (single images only, not flipbooks)."),
+        P::Vec2("flow_uv_scale", 1, 1).range(0.1, 8).tip("Tiling of the flow map lookup."),
+        P::Vec2("flow_uv_scroll", 0, 0).range(-2, 2).tip("Flow map scroll speed in UV per second."),
+    };
+}
+
 // Name of the node connected to input `port` (connection `index`), "" when unconnected.
 inline std::string upstreamName(const CookContext& ctx, int port, int index = 0) {
     const Node& n = ctx.node();
@@ -152,6 +169,40 @@ inline ImagePtr optImage(CookContext& ctx, int port) {
     if (!ctx.hasInput(port)) return nullptr;
     ImagePtr im = ctx.image(port);
     return im && !im->empty() ? im : nullptr;
+}
+
+// Flow map of a layer (docs/spec/27-flowmap.md §4.1): call after the texture, flipbook grid, six-way maps and
+// erosion are set. The phase is frac(age / flow_period) with the layer age in seconds since start_frame (the age
+// uv_scroll uses), computed in double from the frame so that it repeats exactly every period.
+inline void applyFlow(CookContext& ctx, SceneMaterial& m, const LayerTime& lt, int port) {
+    ImagePtr flow = optImage(ctx, port);
+    if (!flow) return;
+    m.flowTexture = flow;
+    m.sources.flow = upstreamName(ctx, port);
+    m.flowStrength = ctx.f("flow_strength");
+    const double period = std::max(0.01, ctx.params().d("flow_period"));
+    m.flowPeriod = (float)period;
+    m.flowPhaseNoise = std::max(0.0f, ctx.f("flow_phase_noise"));
+    m.flowBase = !ctx.menuIs("flow_target", "erosion");
+    m.flowErosion = !ctx.menuIs("flow_target", "base");
+    m.flowUvScale = ctx.v2("flow_uv_scale");
+    m.flowUvScroll = ctx.v2("flow_uv_scroll");
+    m.flowUvOffset = m.flowUvScroll * lt.age;
+    const double framesPerCycle = period * std::max(1e-6, ctx.fps());
+    double r = std::fmod(ctx.frame() - ctx.params().d("start_frame"), framesPerCycle);
+    if (!std::isfinite(r)) r = 0;
+    if (r < 0) r += framesPerCycle;
+    m.flowPhase = (float)(r / framesPerCycle);
+    if (!(m.flowPhase < 1.0f) || !(m.flowPhase >= 0.0f)) m.flowPhase = 0.0f; // 0.99999999 rounds to 1.0f
+    if (!std::isfinite(m.flowStrength) || m.flowStrength == 0.0f) return; // off on purpose: no warnings
+    const SceneFlowUse u = sceneFlowUse(m);
+    const bool sixWay = m.sixWayPositive && m.sixWayNegative;
+    if (m.flowBase && !u.base) {
+        if (sixWay) ctx.warn("flow map: six-way lightmaps are not flowed; use flow_target: erosion");
+        else if (m.texture) ctx.warn("flow map: flipbook textures are not flowed; use a single image or flow_target: erosion");
+        else if (!u.erosion) ctx.warn("flow map has nothing to move: connect a texture or set flow_target: erosion");
+    }
+    if (m.flowErosion && !m.flowBase && !u.erosion) ctx.warn("flow_target erosion needs an erosion texture");
 }
 
 inline std::shared_ptr<Scene> emptyScene() { return std::make_shared<Scene>(); }

@@ -1,0 +1,1086 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Fluid Energy Cannon (flow maps)",
+    "category": "Effect",
+    "description": "A wave-motion-cannon style energy jet whose plasma flows like a fluid: flow maps (img.flowmap along_u with curl-noise turbulence and a phase-noise channel) move the beam textures with two-phase flow on top of the scrolling UVs. A charge orb swirls on a vortex flow, then a white-hot core and a wide body fire to the target; the body flows its erosion map too (flow_target both), so its edges tear and glow like a stream. Impact splash, blue light, bloom and ACES. Exports the flow maps (linear BC7, wrap) and FX_FluidCannon.json with particle and standalone materials that rebuild the same flow (FlowTex, FlowStrength, FlowPeriod, FlowPhaseNoise)."
+  },
+  "settings": {
+    "name": "FluidCannon",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 60,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "cannon_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "jet_flow",
+      "type": "img.flowmap",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Flow of the jet: along the beam (+u), fastest in the middle (shear), bent by curl noise (turbulence); B = phase noise that breaks up the two-phase pulse.",
+      "params": {
+        "mode": "along_u",
+        "width": 256,
+        "height": 64,
+        "strength": 0.9,
+        "shear": 0.7,
+        "turbulence": 0.55,
+        "scale": 4,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "phase_noise": true,
+        "phase_scale": 3,
+        "blur": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "swirl_flow",
+      "type": "img.flowmap",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Swirl for the charge orb and the impact.",
+      "params": {
+        "mode": "vortex",
+        "width": 128,
+        "height": 128,
+        "strength": 0.7,
+        "blur": 3
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "plasma_noise",
+      "type": "img.noise",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Plasma filaments, stretched along the beam (u).",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "scale": 5,
+        "stretch": [
+          0.35,
+          1.0
+        ],
+        "octaves": 5,
+        "seed": {
+          "expr": "$SEED + 1"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "plasma_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Contrast for the filaments.",
+      "params": {
+        "in_black": 0.3,
+        "in_white": 0.85,
+        "gamma": 0.8,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "plasma_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "across",
+      "type": "img.gradient",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Soft profile across the beam (0 at both edges).",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "mirror",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "plasma_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Filaments x profile: the beam texture (tiles along u).",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "plasma_levels",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "across",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "orb_noise",
+      "type": "img.noise",
+      "pos": [
+        440.0,
+        160.0
+      ],
+      "comment": "Ridged noise: plasma filaments for the orb.",
+      "params": {
+        "width": 128,
+        "height": 128,
+        "scale": 4,
+        "fractal": "ridged",
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED + 2"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "orb_levels",
+      "type": "img.levels",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "Thin, bright filaments.",
+      "params": {
+        "in_black": 0.25,
+        "in_white": 0.9,
+        "gamma": 1.4,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "orb_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "orb_shape",
+      "type": "img.gradient",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Radial falloff: transparent border so the flowed lookups never reach the clamp edge.",
+      "params": {
+        "width": 128,
+        "height": 128,
+        "type": "radial",
+        "start": [
+          0.5,
+          0.5
+        ],
+        "end": [
+          0.5,
+          0.06
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.45,
+              "value": 0.7
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "orb_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        160.0
+      ],
+      "comment": "Orb texture.",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "orb_levels",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "orb_shape",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "tear_noise",
+      "type": "img.noise",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Erosion map of the body: flowed with the plasma, it tears the edges like a fluid.",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "scale": 6,
+        "stretch": [
+          0.5,
+          1.0
+        ],
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED + 3"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "charge",
+      "type": "fx.sprite",
+      "pos": [
+        880.0,
+        0.0
+      ],
+      "comment": "Charge orb at the muzzle: the vortex flow swirls the plasma while it grows.",
+      "params": {
+        "start_frame": 0,
+        "duration": 24,
+        "position": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "size": 1.3,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.15
+            },
+            {
+              "pos": 0.75,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.7
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.15,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "rotation_speed": 120,
+        "blend": "additive",
+        "emissive": 2.2,
+        "tint": [
+          0.2,
+          0.5,
+          1.0,
+          1.0
+        ],
+        "flow_strength": 0.3,
+        "flow_period": 0.5
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "name": "jet_core",
+      "type": "fx.beam",
+      "pos": [
+        880.0,
+        160.0
+      ],
+      "comment": "White-hot core: plasma streaming to the target (uv_scroll) and churning along the jet flow.",
+      "params": {
+        "start_frame": 18,
+        "duration": 40,
+        "start": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "end": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "points": 48,
+        "jitter_amplitude": 0.015,
+        "jitter_frequency": 3,
+        "jitter_speed": 6,
+        "width": 0.22,
+        "uv_mode": "tile",
+        "tile_length": 1.5,
+        "uv_scroll": [
+          -2.0,
+          0.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.07,
+              "value": 1.15
+            },
+            {
+              "pos": 0.14,
+              "value": 1.0
+            },
+            {
+              "pos": 0.82,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 2.4,
+        "tint": [
+          0.55,
+          0.8,
+          1.0,
+          1.0
+        ],
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "flow_strength": 0.3,
+        "flow_period": 0.5,
+        "flow_phase_noise": 0.8
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "jet_body",
+      "type": "fx.beam",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Wide body: plasma and erosion flowed together (flow_target both) give torn, fluid edges with a glowing rim.",
+      "params": {
+        "start_frame": 18,
+        "duration": 40,
+        "start": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "end": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "points": 48,
+        "jitter_amplitude": 0.04,
+        "jitter_frequency": 1.5,
+        "jitter_speed": 3,
+        "width": 0.75,
+        "uv_mode": "tile",
+        "tile_length": 2.0,
+        "uv_scroll": [
+          -1.2,
+          0.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.07,
+              "value": 1.15
+            },
+            {
+              "pos": 0.14,
+              "value": 1.0
+            },
+            {
+              "pos": 0.82,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.3
+            },
+            {
+              "pos": 0.1,
+              "value": 1.0
+            },
+            {
+              "pos": 0.9,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.2
+            }
+          ]
+        },
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.05,
+              "value": 0.9
+            },
+            {
+              "pos": 0.95,
+              "value": 0.9
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 1.6,
+        "tint": [
+          0.1,
+          0.42,
+          1.0,
+          1.0
+        ],
+        "erosion_uv_scroll": [
+          -0.8,
+          0.0
+        ],
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.3
+            },
+            {
+              "pos": 0.8,
+              "value": 0.35
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.15,
+        "edge_color": [
+          0.2,
+          1.2,
+          2.5,
+          1.0
+        ],
+        "edge_width": 0.08,
+        "flow_target": "both",
+        "flow_strength": 0.4,
+        "flow_period": 0.8,
+        "flow_phase_noise": 1.0
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "tear_noise",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 15,
+      "name": "muzzle",
+      "type": "fx.sprite",
+      "pos": [
+        880.0,
+        320.0
+      ],
+      "comment": "Glow at the muzzle while the jet fires.",
+      "params": {
+        "start_frame": 16,
+        "duration": 42,
+        "position": [
+          -2.2,
+          1.2,
+          0.0
+        ],
+        "size": 0.7,
+        "blend": "additive",
+        "emissive": 1.2,
+        "tint": [
+          0.3,
+          0.65,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.06,
+              "value": 1.4
+            },
+            {
+              "pos": 0.15,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "impact",
+      "type": "fx.sprite",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "Splash where the jet hits, swirling with the vortex flow.",
+      "params": {
+        "start_frame": 19,
+        "duration": 39,
+        "position": [
+          2.4,
+          0.9,
+          -0.6
+        ],
+        "size": 1.0,
+        "blend": "additive",
+        "emissive": 1.6,
+        "tint": [
+          0.35,
+          0.7,
+          1.0,
+          1.0
+        ],
+        "rotation_speed": -90,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "flow_strength": 0.35,
+        "flow_period": 0.6
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "name": "impact_light",
+      "type": "fx.light",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "Blue light at the impact.",
+      "params": {
+        "start_frame": 18,
+        "duration": 40,
+        "position": [
+          2.4,
+          1.0,
+          -0.3
+        ],
+        "color": [
+          0.45,
+          0.7,
+          1.0,
+          1
+        ],
+        "intensity": 9,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        },
+        "radius": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 18,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "Dark stage, side camera, bloom and ACES.",
+      "params": {
+        "background": [
+          0.01,
+          0.012,
+          0.02,
+          1
+        ],
+        "background_top": [
+          0.03,
+          0.04,
+          0.07,
+          1
+        ],
+        "ambient": [
+          0.08,
+          0.09,
+          0.12,
+          1
+        ],
+        "sun_intensity": 0.1,
+        "ground_color": [
+          0.09,
+          0.09,
+          0.1,
+          1
+        ],
+        "ground_size": 40,
+        "camera_target": [
+          0.1,
+          1.0,
+          -0.2
+        ],
+        "camera_yaw": 0,
+        "camera_pitch": 10,
+        "camera_distance": 8.5,
+        "bloom_intensity": 0.5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 19,
+      "name": "cannon_fx",
+      "type": "fx.merge",
+      "pos": [
+        440.0,
+        480.0
+      ],
+      "comment": "The complete effect (display node).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "jet_body",
+            "output": 0
+          },
+          {
+            "node": "jet_core",
+            "output": 0
+          },
+          {
+            "node": "charge",
+            "output": 0
+          },
+          {
+            "node": "muzzle",
+            "output": 0
+          },
+          {
+            "node": "impact",
+            "output": 0
+          },
+          {
+            "node": "impact_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 20,
+      "name": "jet_flow_out",
+      "type": "out.texture",
+      "pos": [
+        0.0,
+        640.0
+      ],
+      "comment": "T_CannonJetFlow: linear, BC7 (keeps RG precise), wrap.",
+      "params": {
+        "name": "CannonJetFlow",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "bc7",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "flow"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "name": "swirl_flow_out",
+      "type": "out.texture",
+      "pos": [
+        220.0,
+        640.0
+      ],
+      "comment": "T_CannonSwirlFlow.",
+      "params": {
+        "name": "CannonSwirlFlow",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "bc7",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "flow"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "plasma_out",
+      "type": "out.texture",
+      "pos": [
+        440.0,
+        640.0
+      ],
+      "comment": "T_CannonPlasma (beam texture, tiles along u).",
+      "params": {
+        "name": "CannonPlasma",
+        "srgb": false,
+        "channels": "rgb",
+        "address": "wrap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "name": "orb_out",
+      "type": "out.texture",
+      "pos": [
+        660.0,
+        640.0
+      ],
+      "comment": "T_CannonOrb (sprite texture, clamped).",
+      "params": {
+        "name": "CannonOrb",
+        "srgb": false,
+        "channels": "rgb",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "name": "tear_out",
+      "type": "out.texture",
+      "pos": [
+        880.0,
+        640.0
+      ],
+      "comment": "T_CannonTear (erosion mask).",
+      "params": {
+        "name": "CannonTear",
+        "srgb": false,
+        "channels": "grey",
+        "compression": "grayscale",
+        "address": "wrap",
+        "role": "mask"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "tear_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "name": "cannon_effect",
+      "type": "out.effect",
+      "pos": [
+        1100.0,
+        640.0
+      ],
+      "comment": "FX_FluidCannon.json: Niagara steps and the flow-map materials (particle and standalone).",
+      "params": {
+        "name": "FluidCannon",
+        "material_target": "both"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "cannon_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

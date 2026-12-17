@@ -134,8 +134,14 @@ in UE compare it with a 0..1 parameter. Build it from a static gradient + noise
 over 0..1, so the dissolve progresses at a constant rate (a threshold of 0.3 removes 30% of the area)
 whatever noise the map was built from. Preview with `img.threshold` animating `threshold`.
 )MD"},
-    {"Flow map", R"MD(`img.flowmap` (vortex, radial, direction, noise, or from a height image). RG = 0.5 + 0.5 * dir.
-Export with `out.texture {srgb: false, role: "flow"}`.
+    {"Flow map", R"MD(`img.flowmap` (vortex, radial, direction, noise, along_u for jets and beams, or from a height image).
+RG = 0.5 + 0.5 * dir (+R = +u, +G = +v = down); `phase_noise: true` adds a 0..1 phase-noise channel in B.
+Export with `out.texture {srgb: false, role: "flow", compression: "bc7", address: "wrap", channels: "rgb"}`.
+To see the motion, connect it to the `flowmap` input of `fx.sprite`, `fx.mesh`, `fx.ribbon` or `fx.beam`:
+`flow_strength` (UV moved per period at |v| = 1, 0.05-0.3), `flow_period` (seconds), `flow_phase_noise`
+(breaks up the cross-fade pulse), `flow_target: "base" | "erosion" | "both"`. Single images only (not flipbooks
+or six-way). `out.effect` builds the same two-phase flow into the UE materials (FlowTex, FlowStrength,
+FlowPeriod, FlowPhaseNoise). Recipes: `flowmap_water` (the texture), `energy_cannon_flow` (on beams and sprites).
 )MD"},
     {"Flipbook (SubUV) texture", R"MD(Any animated image network -> `out.flipbook {columns, rows}`. Sources: animated noise networks,
 `sim.smoke2d` (2D smoke / fire: outputs density, velocity, temperature -> colour with `img.ramp`),
@@ -203,8 +209,8 @@ hard, outline, band lines, rim; `wrap` repeat keeps tiles seamless). Recipes: `t
 `anime_fire_loop`, `toon_stylize_fire2d`. In UE turn Sub UV frame blending off so the steps and lines stay crisp.
 )MD"},
     {"Previewing the complete effect", R"MD(Layer the exported pieces the way UE will show them: `fx.sprite` (billboards with a flipbook, erosion,
-`blend`), `fx.particles` (a particle sim as sprites or mesh instances), `fx.mesh` (an effect mesh with UV
-scroll, distortion, fresnel), `fx.light`, `fx.ribbon` (ribbons along curves, behind moving points with
+flow map, `blend`), `fx.particles` (a particle sim as sprites or mesh instances), `fx.mesh` (an effect mesh with UV
+scroll, distortion, fresnel, flow map), `fx.light`, `fx.ribbon` (ribbons along curves, behind moving points with
 `source: trail`, swept by a 2-point blade line with `source: blade` for sword trails, or from ribbon-id particles;
 width / colour / alpha along the length and over the age, stretched or tiled scrolling UVs), `fx.beam` (lasers
 and electric arcs between two points with coherent jitter, strands, flicker and sag) and `fx.decal` (projected
@@ -233,6 +239,18 @@ the fx.scene ground and opaque `fx.mesh`, like UE. `out.effect` writes each deca
 location / rotator / Decal Size / Sort Order) and a curves texture; the import script builds
 `M_FX_<effect>_<layer>` with Material Domain Deferred Decal and prints how to place it with a Decal Actor or a
 Niagara Decal Renderer (it spawns no actors). Recipe: `ground_impact_decals`.
+)MD"},
+    {"Volumes in the effect (smoke, steam, fire jets)", R"MD(`fx.volume` puts a simulated volume into the composed effect: connect
+`sim.smoke3d` density (and temperature / flame for emission) and place it with `translate` / `rotate` / `scale` /
+`pivot`; `input_frame_mode: "layer"` replays the simulation from the layer's start (`input_start`, `input_speed`).
+It is ray-marched with the same shading as `img.rendervolume` (`density_scale` per metre, `steps`, emission ramp or
+black body, `flame_color`, up to 4 scene lights, `ambient_scale`), held out by opaque meshes and the ground, and
+composited with the other layers. `fx.scene {volume_translucency: "behind_translucency"}` (UE default) draws
+translucent layers over the volume; `"per_pixel"` orders them per pixel and needs Project Settings > Rendering >
+Heterogeneous Volumes > "Composite with Translucency" in UE. Export (`out.effect`), `ue_output`: `"vdb"` writes an
+OpenVDB sequence VDB_FX_<effect>_<layer> with a Volume material M_VDB_FX_... and the Heterogeneous Volume placement
+steps (VDB import needs a Windows / Linux editor), `"flipbook"` renders the volume into a sprite flipbook layer
+`<layer>_Flipbook`, `"both"` writes both (use one of them in UE). Recipe: `smoke_jet_volume`.
 )MD"},
     {"Quality", R"MD(Fire and explosions: `sim.smoke3d {combustion: true}` with `source_fuel`, `burn_rate`, `heat_output`,
 `soot_output`, `advection: "maccormack"`; add small-scale detail with `vol.upres`. Rendering:
@@ -352,7 +370,7 @@ directory together with `export_manifest.json` and `import_to_unreal.py`.
 | `out.vectorfield` | VF_<name>.fga | Vector Field (Niagara "Sample Vector Field") |
 | `out.pointcache` | PC_<name>.hbjson | Houdini Niagara point cache |
 | `out.vdb` | VDB_<name>/VDB_<name>_0000.vdb ... (OpenVDB, half + zip) | Sparse Volume Texture (animated) + Volume material M_VDB_<name> for a Heterogeneous Volume actor |
-| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log; `material_target` standalone / both adds M_FX_<effect>_<layer>_Standalone + T_FX_<effect>_<layer>_Curves.exr; ribbon / beam layers get Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara Ribbons (a soft band across the ribbon when untextured); decal layers get Deferred Decal materials, a curves texture and their placement (no actors are spawned) |
+| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log; `material_target` standalone / both adds M_FX_<effect>_<layer>_Standalone + T_FX_<effect>_<layer>_Curves.exr; ribbon / beam layers get Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara Ribbons (a soft band across the ribbon when untextured); decal layers get Deferred Decal materials, a curves texture and their placement (no actors are spawned); fx.volume layers get a VDB sequence + M_VDB_FX_* Volume material + Heterogeneous Volume steps and / or a `<layer>_Flipbook` sprite layer (`ue_output`) |
 
 Texture settings that matter:
 - `srgb: true` only for colour; masks, flow maps, normal maps and other data use `srgb: false`.

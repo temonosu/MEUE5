@@ -570,7 +570,7 @@ def _area_order(rid):
     _, area, num = rid.split("-")
     order = ["DATA", "NOISE", "IO", "PARAM", "GRAPH", "EVAL", "EXPR", "GEO", "IMG", "UTIL", "SIM", "VOL", "RENDER", "EXPORT",
              "SESSION", "MCP", "GUI", "NFR", "MESHIO", "SUBNET", "ASSET", "LOOP", "RBD", "GPU", "FX", "LIQUID",
-             "VDB", "RIB", "DECAL", "TOON"]
+             "VDB", "RIB", "DECAL", "TOON", "FLOW", "FXVOL"]
     return (order.index(area) if area in order else len(order), area, int(num))
 
 

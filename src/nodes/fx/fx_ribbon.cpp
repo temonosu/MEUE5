@@ -219,7 +219,7 @@ void cookRibbon(CookContext& ctx) {
     item.name = ctx.node().name;
     item.layerType = "ribbon";
     fx::finishRibbons(ctx, paths, lt, src, item);
-    fx::applyRibbonMaterial(ctx, item, lt, 0, 1, 2, 3);
+    fx::applyRibbonMaterial(ctx, item, lt, 0, 1, 2, 3, 4);
     ctx.setOutput(1, fx::bakeRibbonGeometry(item, ctx.v3("bake_view")));
     scene->items.push_back(std::move(item));
     ctx.setOutput(0, scene);
@@ -233,13 +233,14 @@ NodeTypeDef makeRibbon() {
     d.description =
         "Effect layer: ribbons (Niagara Ribbon Renderer) - trails behind moving points or particles, sword swing trails from a blade "
         "line, streams along curves (geo.curve / lightning / spiral) or ribbon-id particles - facing the camera, a normal or a side "
-        "vector, with width / colour / alpha along the length and over the age, tiled or stretched scrolling texture, erosion and "
-        "distortion. Outputs a scene and the ribbons baked to quads (for out.mesh / out.vat without Niagara).";
-    d.inputs = {geoIn("source"), imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true)};
+        "vector, with width / colour / alpha along the length and over the age, tiled or stretched scrolling texture, erosion, "
+        "distortion and a flow map that moves the texture along the ribbon (fluid streams). Outputs a scene and the ribbons baked to quads (for out.mesh / out.vat without Niagara).";
+    d.inputs = {geoIn("source"), imageIn("texture", true), imageIn("erosion", true), imageIn("distortion", true), imageIn("flowmap", true)};
     d.inputs[0].help = "curves: polylines; trail: moving points (matched by id_attribute); blade: a 2-point line base -> tip; particles: points with a ribbon id.";
     d.inputs[1].help = "Base colour (RGBA) texture; u runs along the ribbon, v across it. Unconnected = soft band (opaque centre, soft edges).";
     d.inputs[2].help = "Erosion (dissolve) texture; R is compared with erosion_over_life.";
     d.inputs[3].help = "Distortion texture: RG (0.5 = none) offsets the base and erosion UVs (and is the refraction direction).";
+    d.inputs[4].help = "Flow map (RG = 0.5 + 0.5 v, +G = down; optional B = phase noise 0..1, img.flowmap): moves the base and / or erosion texture along the vectors (two-phase flow, flow_* parameters). Flipbooks and six-way maps are not flowed.";
     d.outputs = {sceneOut(), geoOut("geometry")};
     d.params = fx::timeParams(60);
     for (ParamDef p : {

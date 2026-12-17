@@ -22,6 +22,7 @@
 #include "render/render.h"
 #include "render/render_internal.h"
 #include "render/scene_decal.h"
+#include "render/scene_volume_pass.h"
 
 #include <algorithm>
 #include <chrono>
@@ -122,6 +123,23 @@ Vec4 sampleFlipbook(const Tex& tex, const Tex* mv, float mvScale, int cols, int 
     return lerp(tex.cell(cols, rows, i0, luv, lod, wrapLocal), tex.cell(cols, rows, i1, luv, lod, wrapLocal), t);
 }
 
+// Flow map (docs/spec/27-flowmap.md §4): the offset F and the two phases at surface uv. The targeted texture is
+// sampled at uv' - F * p0 and uv' - F * p1 and the two lookups are blended by w (continuous at both phase wraps).
+struct FlowSample {
+    Vec2 F{0, 0};
+    float p0 = 0, p1 = 0, w = 0;
+};
+FlowSample flowAt(const Tex& t, const SceneMaterial& m, Vec2 uv, int lod) {
+    const Vec4 s = t.sample(uv * m.flowUvScale + m.flowUvOffset, lod, WrapMode::Repeat);
+    FlowSample f;
+    f.F = Vec2((s.x - 0.5f) * 2.0f, (s.y - 0.5f) * 2.0f) * m.flowStrength;
+    const float c = m.flowPhase + m.flowPhaseNoise * s.z;
+    f.p0 = fract(c);
+    f.p1 = fract(c + 0.5f);
+    f.w = std::abs(2.0f * f.p0 - 1.0f);
+    return f;
+}
+
 // ------------------------------------------------------------------------------------------------ clipping
 
 struct SV { // vertex: clip position + world-space attributes
@@ -179,6 +197,7 @@ struct Prim {
     float frame;       // flipbook frame (sprites: per point; meshes: material.frame)
     float depth;       // sort depth (view depth of the sprite centre / triangle centroid)
     int8_t lod[4];     // base (and six-way), motion vectors, erosion, distortion
+    int8_t lodFlow = 0; // flow map (docs/spec/27)
     bool front;
     bool sprite;
 };
@@ -249,6 +268,8 @@ struct ItemC {
     bool sprite = false, sixWay = false, translucent = false;
     int cols = 1, rows = 1;
     bool ribbon = false;
+    Tex flow;            // flow map (docs/spec/27), loaded only when flowUse says so
+    SceneFlowUse flowUse;
 };
 
 struct Frag {
@@ -286,6 +307,7 @@ private:
     void opaqueTile(int tile);
     void translucentTile(int tile);
     void drawGrid();
+    void volumePass(); // fx.volume layers (docs/spec/26-fx-volume.md §4)
     bool shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& c, float& a, Vec2& nview, ShadeGb* gb = nullptr) const;
     Vec3 lighting(Vec3 p, Vec3 n) const;
     void setupDecalsCpu();
@@ -315,6 +337,8 @@ private:
     std::vector<DecalC> decals_;
     std::vector<Vec4> gAlb_; // (albedo, flag); flag 0 = no opaque surface
     std::vector<Vec3> gNrm_, gPos_;
+    // fx.volume layers (docs/spec/26-fx-volume.md §4): only filled when the scene has Volume items.
+    ScenePassVolumes vols_;
 };
 
 void SceneRenderer::setupView() {
@@ -384,6 +408,8 @@ void SceneRenderer::setupItems() {
         c.mv.mips = mipsFor(it.material.motionVectors);
         c.ero.mips = mipsFor(it.material.erosionTexture);
         c.dist.mips = mipsFor(it.material.distortionTexture);
+        c.flowUse = sceneFlowUse(it.material);
+        if (c.flowUse.any()) c.flow.mips = mipsFor(it.material.flowTexture);
         c.sixP.mips = mipsFor(it.material.sixWayPositive);
         c.sixN.mips = mipsFor(it.material.sixWayNegative);
         c.sixWay = c.sixP.ok() && c.sixN.ok();
@@ -467,6 +493,7 @@ void SceneRenderer::emitPoly(const ItemC& ic, int idx, SV* poly, int n, float de
         pr.lod[1] = lodFor(ic.mv, (float)ic.cols, (float)ic.rows, m.uvScale);
         pr.lod[2] = lodFor(ic.ero, 1, 1, m.erosionUvScale);
         pr.lod[3] = lodFor(ic.dist, 1, 1, m.distortionUvScale);
+        pr.lodFlow = ic.flowUse.any() ? lodFor(ic.flow, 1, 1, m.flowUvScale) : 0;
         out.push_back(pr);
     }
 }
@@ -743,6 +770,8 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
     }
     const Vec2 uvb = f.uv * m.uvScale + m.uvOffset + dist;
     const bool wrapLocal = !sprite;
+    FlowSample fl; // flow map (docs/spec/27 §4): read at the raw uv, never distorted
+    if (ic.flowUse.any()) fl = flowAt(ic.flow, m, f.uv, pr.lodFlow);
     Vec3 vc(1.0f);
     float va = 1.0f;
     if (m.useVertexColor) {
@@ -776,7 +805,11 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
         a = P.w * m.tint.w * va;
     } else {
         Vec4 base(1, 1, 1, 1);
-        if (ic.base.ok()) {
+        if (ic.base.ok() && ic.flowUse.base) {
+            const Vec4 A = sampleFlipbook(ic.base, &ic.mv, m.motionVectorScale, ic.cols, ic.rows, pr.frame, m.frameBlend, uvb - fl.F * fl.p0, pr.lod[0], wrapLocal);
+            const Vec4 B = sampleFlipbook(ic.base, &ic.mv, m.motionVectorScale, ic.cols, ic.rows, pr.frame, m.frameBlend, uvb - fl.F * fl.p1, pr.lod[0], wrapLocal);
+            base = A + (B - A) * fl.w;
+        } else if (ic.base.ok()) {
             base = sampleFlipbook(ic.base, &ic.mv, m.motionVectorScale, ic.cols, ic.rows, pr.frame, m.frameBlend, uvb, pr.lod[0], wrapLocal);
         } else if (sprite) {
             const float d = 2.0f * length(f.uv - Vec2(0.5f, 0.5f));
@@ -795,7 +828,15 @@ bool SceneRenderer::shade(const ItemC& ic, const Prim& pr, const Frag& f, Vec3& 
     }
     // Erosion.
     if (ic.ero.ok() && m.erosionThreshold > 0.0f) {
-        const float e = ic.ero.sample(f.uv * m.erosionUvScale + m.erosionUvOffset + dist, pr.lod[2], WrapMode::Repeat).x;
+        float e;
+        if (ic.flowUse.erosion) {
+            const Vec2 uve = f.uv * m.erosionUvScale + m.erosionUvOffset + dist;
+            const float eA = ic.ero.sample(uve - fl.F * fl.p0, pr.lod[2], WrapMode::Repeat).x;
+            const float eB = ic.ero.sample(uve - fl.F * fl.p1, pr.lod[2], WrapMode::Repeat).x;
+            e = eA + (eB - eA) * fl.w;
+        } else {
+            e = ic.ero.sample(f.uv * m.erosionUvScale + m.erosionUvOffset + dist, pr.lod[2], WrapMode::Repeat).x;
+        }
         const float th = m.erosionThreshold;
         const float mask = m.erosionSoftness > 0.0f ? smoothstep(th, th + m.erosionSoftness, e) : (e >= th ? 1.0f : 0.0f);
         a *= mask;
@@ -872,6 +913,7 @@ void SceneRenderer::translucentTile(int tile) {
             Vec2 nv(0, 0);
             if (!shade(ic, pr, f, c, a, nv)) return;
             if (m.depthFade > 0.0f && std::isfinite(sd)) a *= saturate((sd - d) / m.depthFade);
+            if (vols_.fog) applyVolumeFog(vols_, idx, d, m.blend, c, a); // docs/spec/26 §4.5
             ++frags;
             Vec4& dst = acc_[idx];
             if (m.refraction > 0.0f && a > 0.0f) {
@@ -910,6 +952,12 @@ void SceneRenderer::translucentTile(int tile) {
         });
     }
     fragCount_[(size_t)tile] = frags;
+}
+
+void SceneRenderer::volumePass() {
+    const VolumeView view = makeVolumeView(camera_, w_, h_, ss_);
+    setupSceneVolumes(vols_, s_, view, true);
+    runVolumePassCpu(vols_, view, acc_, depth_);
 }
 
 void SceneRenderer::drawGrid() {
@@ -1181,6 +1229,12 @@ std::shared_ptr<Image> SceneRenderer::run() {
     }
     drawGrid();
     const double opaqueMs = msSince(t1);
+    double volumeMs = 0;
+    if (std::any_of(s_.items.begin(), s_.items.end(), [](const SceneItem& it) { return it.kind == SceneItemKind::Volume; })) {
+        const auto tv = Clock::now();
+        volumePass(); // before the refraction copy and the translucent pass (docs/spec/26 §4.1)
+        volumeMs = msSince(tv);
+    }
 
     const auto t2 = Clock::now();
     bool anyRefraction = false;
@@ -1205,6 +1259,9 @@ std::shared_ptr<Image> SceneRenderer::run() {
         st.sprites = spriteCount_;
         st.fragments = 0;
         for (size_t c : fragCount_) st.fragments += c;
+        st.volumeMs = volumeMs;
+        st.volumes = vols_.count();
+        st.droppedVolumeLights = vols_.droppedLights;
     }
     return img;
 }
@@ -1219,6 +1276,10 @@ BBox sceneRenderBounds(const Scene& scene) {
             decalFootprint(item, c);
             for (const Vec3& p : c)
                 if (finite3(p)) box.expand(p);
+            continue;
+        }
+        if (item.kind == SceneItemKind::Volume) { // the transformed density box (docs/spec/26-fx-volume.md §4.2)
+            expandVolumeBounds(box, item);
             continue;
         }
         if (!item.geometry) continue;
