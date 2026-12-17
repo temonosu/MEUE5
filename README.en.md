@@ -2,117 +2,174 @@
 
 [日本語](README.md) | **English**
 
-A C++20 tool that procedurally builds game-effect assets for Unreal Engine 5. In a Houdini-style node graph you assemble textures, flipbooks, effect meshes, particles, vector fields and rigid-body or liquid simulations, check them as the finished effect in the built-in renderer (CPU / GPU), and export them in formats UE5 can read.
+A tool that procedurally builds game-effect assets for Unreal Engine 5. In a Houdini-style node graph you build textures, flipbooks, effect meshes, particles and simulations. You check the finished effect in the built-in renderer, then export it in a form you can import straight into UE5.
 
-- People edit in the desktop GUI (`vfxtool`, Dear ImGui).
-- AI agents do the same operations through the MCP server (`vfxtool-cli mcp`, or the HTTP server built into the GUI). With the GUI open, you can watch what the agent does in the Activity panel.
-- It is developed spec-first. Every requirement ID (`REQ-…`) has tests (`TEST_CASE("REQ-…: …")`), and `tools/trace.py` checks that specs and tests match. The specification (`docs/`) is kept locally and is not part of the repository (builds and tests pass without it).
+- People edit in the **GUI** (`vfxtool`).
+- Scripts and CI do the same operations with the **CLI** (`vfxtool-cli`).
+- AI agents (Claude Code, Cursor and others) do the same operations through the **MCP server**. With the GUI open, you can watch what the agent does.
 
-## Features
+It comes with <!-- gen:node_count -->191<!-- /gen:node_count --> node types and <!-- gen:recipe_count -->37<!-- /gen:recipe_count --> ready-to-run recipes (worked examples). They cover fire, explosion and smoke flipbooks, slash and ribbon trails, decals, destruction VATs and more.
 
-| Area | What it does |
-|---|---|
-| Nodes | <!-- gen:node_count -->191<!-- /gen:node_count --> types. Geometry (primitives, curves, effect meshes such as slashes, rings, tornadoes, lightning and trails, deformers, Voronoi fracture, attributes, UVs, colour), images (tileable noise, patterns, colour adjustment, channel packing, blur and warp, normal maps, flow maps, SDFs, flipbooks, threshold maps, optical flow / motion vectors, bloom, tone mapping, grading, scorch, crack and splatter stamps for decals, toon shading), simulation (particles, 2D / 3D smoke, fire and combustion, rigid bodies, liquids, ripples), volumes (vector fields such as curl and vortex, streamlines, advection, added detail, mesh → SDF, round puffs for toon effects), effect layers (sprites, particles, meshes, ribbons, beams, decals, lights) |
-| External meshes | `geo.load` reads OBJ / glTF·GLB / FBX / PLY / STL. glTF / FBX animation (node, skinning, blend shapes) and numbered file sequences (`mesh.$F4.obj`) follow the project frame automatically; static files are not reloaded every frame. `geo.matchsize` fits the size and puts the mesh on the ground |
-| Subnets, assets, loops | Group nodes with `flow.subnet`, expose parameters (`ch("../name")`, also readable from snippets) and reuse them in other projects as `.vfxasset` assets (node type `asset.<name>`). Loops with `flow.repeat` (repeat) and `flow.foreach` (per piece, connected component or point). Built-in assets included |
-| Rigid bodies | `sim.rigidbody`: collisions between pieces, the ground and colliders, with glue and impact-driven progressive breakage. Bake the result to a VAT (rigid) or a point cache |
-| Liquids | `sim.liquid` (FLIP) → `geo.particlesurface` for the surface mesh → fluid VAT (`out.vat` in fluid mode, the triangle count changes every frame). `sim.ripple` for water-surface ripples, `vol.frommesh` / `geo.isosurface` to convert between meshes and volumes |
-| Expressions and wrangles | Expressions in each parameter component (`"=$F * 0.1"`). Per-point, per-pixel and per-voxel snippets in VEXpr, a VEX-like language (function list: `get_guide {topic: "expressions"}`) |
-| Preview | Rendering of geometry and volumes, six-way lightmaps, channel / tiled views of images, frame contact sheets |
-| Finished-effect preview | Stack `fx.sprite` / `fx.particles` / `fx.mesh` / `fx.light` layers with UE-like materials (additive, translucent, SubUV, erosion, UV scrolling, distortion, soft particles), combine them with `fx.timeshift` / `fx.merge` / `fx.scene` (environment, bloom, tone mapping, camera), and play the effect itself in the viewport or with `img.renderscene`. Exported with `out.effect`, the import script creates a UE material per layer (`M_FX_*`) and prints the steps to assemble it in Niagara. `fx.decal` projects scorch marks, cracks and splatter onto the ground and opaque meshes (`img.scorch` / `img.cracks` / `img.splatter`) and exports UE Deferred Decal materials with their placement (rotator, Decal Size, Sort Order) |
-| Ribbons and beams | `fx.ribbon` (ribbons from curves, trails behind moving points, the area swept by a sword blade, or ribbon-id particles; width / colour / alpha along the length and over the age, tiled scrolling UVs) and `fx.beam` (lasers and electric arcs between two points: smooth jitter, strands, flicker, sag). CPU and GPU previews share one expansion. Exports Niagara Ribbon Renderer / Dynamic Beam steps, materials with `Used with Niagara Ribbons`, and a baked ribbon mesh (`out.mesh` / `out.vat`) for use without Niagara |
-| Toon | `vol.puffs` (round billowy puff clusters, one-shot burst or looping stream, heat) → `img.rendervolume` with `shading: "toon"` (stepped bands, hard alpha, outlines, overlap lines, rim; CPU / GPU) → flipbook. `img.toon` cel-shades any image or 2D sim |
-| GPU renderer | Switch between CPU (deterministic reference) and GPU (OpenGL, much faster for volumes and effect scenes): `--renderer cpu\|gpu\|auto`, the `VFXTOOL_RENDERER` environment variable, or the `set_renderer` command. When the GPU cannot be used it falls back to the CPU and says why |
-| Quality | Smoke and fire with high-order advection (MacCormack) and combustion (fuel, ignition, heat release, soot), added volume detail (`vol.upres`), volume rendering with approximate multiple scattering, black-body emission and detail noise, bloom, tone mapping and grading, and flipbooks with supersampling, content-fitted cropping, edge padding, premultiplication, non-uniform timing, HDR emissive scale and high-quality motion vectors (applied to the material by the import script) |
-| UE5 output | PNG8/16, TGA, EXR16/32, HDR, glTF (.glb), ASCII FBX, OBJ, FGA vector fields, point caches (hbjson / hjson / hcsv), OpenVDB (`.vdb` sequences for UE Sparse Volume Textures / Heterogeneous Volumes), flipbooks (SubUV + motion vectors), VAT (soft / rigid / fluid, with HLSL), effect descriptions (`FX_<name>.json`). A manifest and an import script for UE (which also creates materials) are generated automatically. Besides the Niagara materials, `material_target` also makes particle-free ones (`*_Standalone`) that play on any static mesh or plane |
-| Operation | <!-- gen:command_count -->38<!-- /gen:command_count --> commands shared by the GUI, CLI and MCP. Undo / redo, atomic batch edits (`edit_graph`), errors that say how to recover, recipes, and a guide for agents |
-| MCP | Both the new and the old protocol versions (2026-07-28 stateless and 2025-11-25 and earlier), stdio / Streamable HTTP / a stdio↔HTTP bridge |
+## Contents
 
-## Building
+- [Getting started](#getting-started) (build → open a recipe → export → import into UE5)
+- [Using it from an AI agent (MCP)](#using-it-from-an-ai-agent-mcp)
+- [What it can do](#what-it-can-do)
+- [Recipes](#recipes)
+- [Importing into UE5 (details)](#importing-into-ue5-details)
+- [Troubleshooting](#troubleshooting)
+- [Learn more](#learn-more)
+- [For developers](#for-developers)
 
-Requirements: CMake 3.24 or later, a C++20 compiler (tested with Apple Clang on macOS / Apple Silicon), and Python 3 (for the import-script tests and the spec trace). The only external libraries are small ones bundled in `third_party/` (including cgltf and ufbx for mesh import); with the GUI enabled, Dear ImGui (docking branch) and GLFW are fetched with FetchContent (the first build needs network access).
+## Getting started
+
+### 1. What you need
+
+- CMake 3.24 or later
+- A C++20 compiler (verified with Apple Clang on macOS / Apple Silicon)
+- Python 3 (for the tests)
+- A network connection for the first build (it fetches Dear ImGui and GLFW for the GUI)
+- Unreal Engine 5 to import into, with the Python Editor Script Plugin enabled
+
+All other external libraries are bundled in `third_party/`.
+
+### 2. Build
 
 ```sh
-# GUI + CLI + tests
+git clone https://github.com/temonosu/MEUE5.git VFXTool
+cd VFXTool
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-
-# Without the GUI (headless machines, CI)
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVFX_BUILD_GUI=OFF
-
-# Tests (per-module tests and CLI smoke tests; also the spec trace where docs/ exists)
-ctest --test-dir build --output-on-failure
 ```
 
-| CMake option | Default | What it does |
-|---|---|---|
-| `VFX_BUILD_GUI` | ON | Builds the desktop GUI `vfxtool` |
-| `VFX_BUILD_TESTS` | ON | Builds `test_<module>` and registers them with CTest |
-| `VFX_BUILD_GPU` | ON | Builds the GPU renderer (OpenGL). With OFF everything still builds, with the CPU renderer only |
+This produces `build/vfxtool` (GUI) and `build/vfxtool-cli` (CLI and MCP server). If you don't need the GUI, add `-DVFX_BUILD_GUI=OFF`.
 
-Outputs: `build/vfxtool` (GUI), `build/vfxtool-cli` (CLI and MCP server), `build/test_*`.
-
-## Quick start
-
-### GUI
+On macOS you can also make an app that starts from Finder or the Dock:
 
 ```sh
-build/vfxtool                         # empty project; the MCP server listens on http://127.0.0.1:7801/mcp
-build/vfxtool --recipe fire_flipbook  # start with a recipe applied
-build/vfxtool my.vfxproj --no-mcp     # open a project, without the MCP server
+tools/make_macos_app.sh    # builds build/VFXTool.app; copy it to the Applications folder
 ```
 
-On macOS you can also make it an app that starts from a double-click on its icon or from the Dock.
+Run the script again whenever you rebuild the GUI.
+
+### 3. Open a recipe and look at it
+
+A recipe is a finished node graph you can learn from. Opening one and running it is the quickest way in.
 
 ```sh
-tools/make_macos_app.sh               # creates build/VFXTool.app (run it again after rebuilding the GUI)
+build/vfxtool --recipe fire_flipbook
 ```
 
-Put the resulting `VFXTool.app` in the Applications folder or the Dock and start it from there. When started from Finder, its working folder is your home folder.
+Using the GUI:
 
-Pick a recipe from the Recipes menu, select nodes in the Node Graph and edit them in Parameters, check the result in the Viewport and export with File → Export Assets….
+- Pick other recipes from the **Recipes** menu.
+- Select a node in the **Node Graph** and change its values in **Parameters**.
+- The result appears in the **Viewport**.
 
-### CLI
+Without the GUI, create a project file and render a preview image:
 
 ```sh
-build/vfxtool-cli recipes                                     # list recipes
-build/vfxtool-cli call apply_recipe '{"name":"slash_trail"}' --project slash.vfxproj --save
-build/vfxtool-cli render slash.vfxproj --node <node name> --out preview.png --size 512 --renderer gpu
-build/vfxtool-cli export slash.vfxproj --dir out              # export every out.* node
-build/vfxtool-cli batch script.json --project fx.vfxproj --save   # run [{"command": ..., "args": {...}}, ...] in order
-build/vfxtool-cli nodes --markdown                            # list node types
-build/vfxtool-cli commands                                    # list commands (= MCP tools)
-build/vfxtool-cli assets                                      # list reusable assets
+build/vfxtool-cli call apply_recipe '{"name":"fire_flipbook"}' --project fire.vfxproj --save
+build/vfxtool-cli render fire.vfxproj --node edge_fade --frame 30 --out preview.png --size 512
 ```
 
-`vfxtool-cli commands --json` (a JSON Schema for each command) and `vfxtool-cli call get_guide` describe the arguments and results of each command.
+### 4. Export
 
-### MCP (for AI agents)
+In the GUI, use **File → Export Assets…**. From the CLI:
 
 ```sh
-# stdio (the agent starts the server)
+build/vfxtool-cli export fire.vfxproj --dir out
+```
+
+The output folder receives three kinds of file:
+
+- the assets (here `T_Fire_SubUV8x8.png` and `T_Fire_MV.png`)
+- `export_manifest.json`
+- the UE import script `import_to_unreal.py`
+
+### 5. Import into UE5
+
+In the **Output Log** of the UE5 editor, run:
+
+```
+py "<absolute path of the output folder>/import_to_unreal.py"
+```
+
+Textures, meshes and materials are created under `/Game/VFX/Generated`. The import is done when the last line reads `done: N imported, N skipped, N failed`.
+
+Next steps:
+
+- Open another recipe. List them with `build/vfxtool-cli recipes`, or see [Recipes](#recipes) below.
+- For complete effects, try `explosion_complete`, `sword_trail_complete` or `magic_hit_complete`.
+- Before you build your own graph, read the guide with `build/vfxtool-cli call get_guide`.
+
+## Using it from an AI agent (MCP)
+
+Register the MCP server with your agent, and you can hand it an instruction like "make an explosion flipbook". The agent then builds the graph and exports it. All <!-- gen:command_count -->38<!-- /gen:command_count --> commands of the GUI are available as tools.
+
+Claude Code:
+
+```sh
+# the agent starts the server (stdio)
 claude mcp add --transport stdio vfx -- /abs/path/build/vfxtool-cli mcp --stdio
 
-# HTTP (connect to a running GUI, or to `vfxtool-cli mcp --http`)
+# connect to a running GUI (HTTP); the GUI listens on http://127.0.0.1:7801/mcp when it starts
 claude mcp add --transport http vfx-http http://127.0.0.1:7801/mcp
-
-# From a stdio-only client to a running GUI
-/abs/path/build/vfxtool-cli mcp --connect http://127.0.0.1:7801/mcp
 ```
 
-Other clients register the same command (`/abs/path` is the absolute path of `vfxtool-cli`).
+When an agent connects to the GUI over HTTP, its operations show up in the GUI's Activity panel. To start the GUI without MCP, pass `--no-mcp`.
+
+Other clients (`/abs/path` is the absolute path of `vfxtool-cli`):
 
 | Client | Config file | Entry |
 |---|---|---|
-| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}` (stdio only; for the GUI use `"args": ["mcp", "--connect", "http://127.0.0.1:7801/mcp"]`) |
-| Cursor | `.cursor/mcp.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`; for HTTP `{"url": "http://127.0.0.1:7801/mcp"}` |
-| VS Code | `.vscode/mcp.json` | `{"servers": {"vfx": {"type": "stdio", "command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`; for HTTP `{"type": "http", "url": …}` |
-| Codex CLI | `~/.codex/config.toml` | `command = "/abs/path/vfxtool-cli"` and `args = ["mcp", "--stdio"]` under `[mcp_servers.vfx]` (raise `tool_timeout_sec` for heavy cooks) |
-| Gemini CLI | `~/.gemini/settings.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`; for HTTP `{"httpUrl": …}` |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}` (stdio only; to reach a running GUI use `"args": ["mcp", "--connect", "http://127.0.0.1:7801/mcp"]`) |
+| Cursor | `.cursor/mcp.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`, HTTP: `{"url": "http://127.0.0.1:7801/mcp"}` |
+| VS Code | `.vscode/mcp.json` | `{"servers": {"vfx": {"type": "stdio", "command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`, HTTP: `{"type": "http", "url": …}` |
+| Codex CLI | `~/.codex/config.toml` | `[mcp_servers.vfx]` with `command = "/abs/path/vfxtool-cli"`, `args = ["mcp", "--stdio"]` (raise `tool_timeout_sec` for heavy work) |
+| Gemini CLI | `~/.gemini/settings.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`, HTTP: `{"httpUrl": …}` |
 
-Have the agent read `get_guide` and `list_recipes` first (the server's instructions say so too). The guide also explains how to work with external meshes, liquids, the finished-effect preview, quality settings and the GPU renderer.
+Have the agent read `get_guide` and `list_recipes` first (the server's instructions say so too). Both old and new MCP versions are supported: the stateless 2026-07-28 version, and 2025-11-25 and earlier.
+
+## What it can do
+
+**What you can make**
+
+| Kind | Examples |
+|---|---|
+| Textures | Tileable noise, channel packs, normal maps, flow maps, magic circles, scorch / crack / splatter masks for decals |
+| Flipbooks | 2D / 3D smoke, fire and explosion simulations baked into SubUV atlases, with motion vectors, six-way lightmaps and toon (cel) shading |
+| Effect meshes | Slashes, rings, shockwave domes, tornadoes and lightning, with UVs and vertex-colour fades |
+| Complete effects | Layers of sprites, particles, meshes, ribbons, beams, decals and lights; exported as UE materials plus Niagara assembly steps |
+| Simulations | Particles, rigid bodies (destruction), liquids (FLIP) and water ripples, baked to VATs or point caches |
+| Volumes | Vector fields (FGA); OpenVDB for Sparse Volume Textures / Heterogeneous Volumes |
+
+**How it works**
+
+- **External meshes** — `geo.load` reads OBJ / glTF·GLB / FBX / PLY / STL, including animation and numbered file sequences.
+- **Reuse and loops**
+  - Group nodes with `flow.subnet` and save them as `.vfxasset` assets to use in other projects.
+  - Build loops with `flow.repeat` and `flow.foreach`.
+- **Expressions and snippets**
+  - Parameters accept expressions (e.g. `"=$F * 0.1"`).
+  - A VEX-like language lets you write per-point, per-pixel or per-voxel code.
+- **Renderer**
+  - Switch between CPU (the deterministic reference) and GPU (OpenGL).
+  - Choose with `--renderer cpu|gpu|auto` or the `VFXTOOL_RENDERER` environment variable.
+  - When the GPU is unavailable, it falls back to the CPU and reports why.
+- **Output for UE5**
+  - Images: PNG / TGA / EXR / HDR. Meshes: glTF / FBX / OBJ.
+  - Also FGA, point caches, OpenVDB, flipbooks, VATs (soft / rigid / fluid) and effect descriptions.
+  - It also generates the import script that creates the materials.
+  - It can also make materials that play without particles (`*_Standalone`).
+- **Operation**
+  - The GUI, CLI and MCP share <!-- gen:command_count -->38<!-- /gen:command_count --> commands.
+  - Undo / redo and batch edits are supported. Errors tell you how to fix them.
 
 ## Recipes
+
+<details>
+<summary><!-- gen:recipe_count -->37<!-- /gen:recipe_count --> recipes (click to expand)</summary>
 
 <!-- gen:recipes:begin -->
 Generated by `tools/gen_docs.py` from the output of `vfxtool-cli call list_recipes` (37 recipes). Apply one from the GUI's Recipes menu, with `apply_recipe`, or with `vfxtool --recipe <name>`. The description is the first sentence of the recipe's own description.
@@ -158,25 +215,96 @@ Generated by `tools/gen_docs.py` from the output of `vfxtool-cli call list_recip
 | `vector_field_swirl` | Swirl Vector Field | Vector Field | A 32^3 Niagara vector field (FIELD_SIZE metres, sitting on the ground) made of a vortex with suction and updraft plus divergence-free curl-noise turbulence, exported as VF_SwirlField.fga; the display node shows streamlines seeded near the ground and coloured by speed. |
 <!-- gen:recipes:end -->
 
-## Importing into UE5
+</details>
 
-1. Export with `export_assets` (MCP, or `call` in the CLI), `vfxtool-cli export <project>`, or Export Assets… in the GUI. The output folder (by default the project's `export_dir`; relative paths are relative to the project file) receives the assets, `export_manifest.json` and `import_to_unreal.py`.
-2. In the UE5 editor (with the Python Editor Script Plugin enabled), choose Python in the Output Log and run `py "<output folder>/import_to_unreal.py"`. Headless: `UnrealEditor-Cmd <Project>.uproject -ExecutePythonScript="<output folder>/import_to_unreal.py" -unattended -nullrhi` (starts the full editor without a window. `-run=pythonscript -script=…` also imports, but does not apply the build settings of VAT meshes).
-3. Assets go to the manifest's `ue_content_path` (default `/Game/VFX/Generated`, change it with `set_project_settings`). The `VFXTOOL_UE_PATH` environment variable overrides it.
-4. The script imports textures (compression, sRGB and addressing set from the manifest), flipbooks (for sRGB colour flipbooks it also creates a simple translucent Unlit material `M_<texture name without T_>`; premultiplied atlases use alpha composite, and the HDR emissive scale becomes the `EmissiveScale` parameter; none is created for masks or six-way lightmaps), meshes (including the bounds extension for fluid VATs), vector fields, point caches and effects (a material `M_FX_*` per layer and the Niagara assembly steps; ribbon / beam layers get `Used with Niagara Ribbons`, decal layers get Deferred Decal materials and placement steps, and no actors are spawned). With `material_target` set to `standalone` or `both` on `out.effect` / `out.flipbook`, it also creates particle-free materials `*_Standalone` (they play from their own clock with the StartTime, Loop and EffectTime parameters; effect layers read their over-life curves from a baked `T_FX_<name>_<layer>_Curves.exr`). It ends with `done: N imported, N skipped, N failed` and writes the result to `import_result.json` (next to the manifest). For VATs it logs the decoding parameters; use the bundled `.ush` in your own material. Point caches need the Houdini Niagara plugin (without it they are skipped with a warning). `out.vdb` sequences are imported as Sparse Volume Textures with a Volume material `M_VDB_<name>`, and the log (and `steps`) explains how to place a Heterogeneous Volume actor. The macOS editor cannot import .vdb files, so on macOS the script skips them and only creates the material (`VFXTOOL_VDB_IMPORT=1` / `0` forces it); import them in a Windows or Linux editor.
+## Importing into UE5 (details)
 
-Headless import into Unreal Engine 5.8.4 / 5.9.0 (30 files of real output from 10 recipes) and loading in Blender 5.2 have been verified; .vdb files were read back in Blender 5.2 (OpenVDB 13). `get_guide {topic: "export"}` summarises the export formats and the import flow.
+**Exporting**
 
-## Documentation
+- Export with `export_assets` (MCP / `vfxtool-cli call`), `vfxtool-cli export <project>`, or Export Assets… in the GUI.
+- The output folder defaults to the project's `export_dir`; relative paths are relative to the project file.
+
+**Running the import**
+
+- In the UE5 editor's Output Log, run `py "<output folder>/import_to_unreal.py"`.
+- To import without opening the editor:
+
+  ```sh
+  UnrealEditor-Cmd <Project>.uproject -run=pythonscript -script="<output folder>/import_to_unreal.py" -unattended -nullrhi
+  ```
+
+  This method does not apply the build settings of VAT meshes. To apply them, use `-ExecutePythonScript="<output folder>/import_to_unreal.py"` instead (it starts the full editor).
+
+**Destination**
+
+- The default is `/Game/VFX/Generated`, stored as the manifest's `ue_content_path`.
+- Change it with `set_project_settings`, or override it with the `VFXTOOL_UE_PATH` environment variable.
+
+**What the script creates**
+
+- **Textures** — compression, sRGB and addressing are set from the manifest.
+- **Flipbooks** — sRGB colour flipbooks also get a simple translucent Unlit material. The HDR emissive scale becomes the `EmissiveScale` parameter.
+- **Meshes, vector fields and point caches**
+  - Point caches need the Houdini Niagara plugin; without it they are skipped with a warning.
+- **Effects**
+  - Each layer gets a material `M_FX_*` and Niagara assembly steps.
+  - Ribbon / beam materials have `Used with Niagara Ribbons` set.
+  - Decals get Deferred Decal materials and placement steps only; no actors are placed.
+- **Standalone materials**
+  - Created when `material_target` on `out.effect` / `out.flipbook` is `standalone` or `both`.
+  - They need no particles: put one on a static mesh or a quad and it plays.
+  - Their parameters are `StartTime`, `Loop` and `EffectTime`.
+- **VATs** — the decoding parameters are logged. Use the bundled `.ush` in your own material.
+- **OpenVDB**
+  - Imported as Sparse Volume Textures, with a Volume material `M_VDB_<name>`.
+  - The macOS editor cannot import .vdb files, so on macOS only the material is created.
+- The result is written to `import_result.json`.
+
+**Verified**
+
+- Headless import into Unreal Engine 5.8.4 / 5.9.0.
+- Loading in Blender 5.2, including reading .vdb files back.
+
+`get_guide {topic: "export"}` describes the formats in detail.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| The first cmake run fails | Fetching the GUI libraries needs a network connection. Offline, build only the CLI with `-DVFX_BUILD_GUI=OFF` |
+| The GPU renderer is unavailable | It falls back to the CPU and reports why. `-DVFX_BUILD_GPU=OFF` still builds everything |
+| UE does not know `py` | Enable the Python Editor Script Plugin and restart the editor |
+| Point caches are not imported | They need the Houdini Niagara plugin |
+| .vdb files are not imported on macOS | A limit of the macOS UE editor. Import them in a Windows or Linux editor; the material is still created |
+| Relative paths are wrong in the app started from Finder | Its working folder is your home folder. Use absolute paths |
+| An agent times out on a heavy simulation | Raise the client's tool timeout |
+
+## Learn more
 
 The tool documents itself.
 
 | Where | What |
 |---|---|
-| `get_guide` (MCP / `vfxtool-cli call get_guide '{"topic": "…"}'`, Help in the GUI) | `overview` (data types, conventions, workflow), `expressions` (expressions and snippets, list of built-in functions), `workflows` (noise, flipbooks, six-way lighting, effect meshes, external meshes, liquids, toon, real volumes, finished-effect preview (ribbons, beams), decals, quality, GPU renderer and more), `subnets` (subnets, assets, loops), `export` (importing into UE5) |
-| `vfxtool-cli nodes --markdown` | All node types with their parameters and descriptions |
-| `vfxtool-cli commands --json` | All commands (= MCP tools) and their argument schemas |
-| `vfxtool-cli recipes` / `assets` | Lists of recipes and assets |
-| `examples/` | Examples an agent made using MCP only |
+| `get_guide` (MCP, `vfxtool-cli call get_guide '{"topic": "…"}'`, Help in the GUI) | These topics:<br>`overview`: data types, conventions, workflow<br>`expressions`: expressions, snippets and built-in functions<br>`workflows`: noise, flipbooks, six-way lighting, liquids, toon, ribbons, decals, GPU and more<br>`subnets`: subnets, assets, loops<br>`export`: importing into UE5 |
+| `vfxtool-cli nodes --markdown` | Parameters and descriptions of every node type |
+| `vfxtool-cli commands --json` | Argument schemas of every command (= MCP tool) |
+| `vfxtool-cli recipes` / `vfxtool-cli assets` | Lists of recipes and assets |
+| `vfxtool-cli batch script.json --project fx.vfxproj --save` | Runs `[{"command": ..., "args": {...}}, ...]` in order |
 
-The specification (requirements, design, traceability) lives in the developer's local `docs/` and is not distributed through git.
+## For developers
+
+| CMake option | Default | What it does |
+|---|---|---|
+| `VFX_BUILD_GUI` | ON | Builds the desktop GUI `vfxtool` |
+| `VFX_BUILD_TESTS` | ON | Registers `test_<module>` and CTest |
+| `VFX_BUILD_GPU` | ON | Builds the GPU renderer (OpenGL) |
+
+```sh
+ctest --test-dir build --output-on-failure   # per-module tests and CLI smoke tests
+```
+
+- **It is developed spec-first.**
+  - Every requirement ID (`REQ-…`) has tests (`TEST_CASE("REQ-…: …")`).
+  - `tools/trace.py` checks that specs and tests match.
+  - The specification (`docs/`) is kept on the developer's machine and is not in the repository. Builds and tests pass without it.
+- **Parts of this README are generated.** `tools/gen_docs.py` fills in the node count, command count and recipe list from the output of `vfxtool-cli`.

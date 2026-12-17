@@ -2,117 +2,174 @@
 
 **日本語** | [English](README.en.md)
 
-Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的に作る、C++20 製のツール。Houdini 風のノードグラフでテクスチャ・フリップブック・エフェクトメッシュ・パーティクル・ベクトル場・剛体や液体のシミュレーションなどを組み立て、内蔵のレンダラ（CPU / GPU）で完成形のエフェクトとして確認し、UE5 が読める形式で書き出す。
+Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的に作るツール。Houdini 風のノードグラフでテクスチャ・フリップブック・エフェクトメッシュ・パーティクル・シミュレーションを組み、内蔵のレンダラで完成形を確認して、UE5 にそのまま取り込める形で書き出す。
 
-- デスクトップ GUI（`vfxtool`、Dear ImGui）で人が編集する。
-- MCP サーバー（`vfxtool-cli mcp`、または GUI 内蔵の HTTP サーバー）で AI エージェントが同じ操作を行う。GUI を開いたまま、エージェントの操作を Activity パネルで見られる。
-- 仕様駆動で開発している。要求 ID（`REQ-…`）ごとにテスト（`TEST_CASE("REQ-…: …")`）を書き、仕様とテストの対応は `tools/trace.py` で検査する。仕様書（`docs/`）はローカルで管理しており、リポジトリには含めていない（無くてもビルドとテストは通る）。
+- **GUI**（`vfxtool`）で人が編集する。
+- **CLI**（`vfxtool-cli`）でスクリプトや CI から同じ操作をする。
+- **MCP サーバー**で AI エージェント（Claude Code、Cursor など）が同じ操作をする。GUI を開いたまま、エージェントの操作を見られる。
 
-## 主な機能
+炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->191<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->37<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
 
-| 分野 | 内容 |
-|---|---|
-| ノード | <!-- gen:node_count -->191<!-- /gen:node_count --> 種。ジオメトリ（基本形状、カーブ、斬撃・リング・竜巻・雷・トレイルなどのエフェクトメッシュ、変形、ボロノイ破砕、属性・UV・カラー）、画像（タイル可能ノイズ、パターン、色調、チャンネルパッキング、ブラー・ワープ、法線マップ、フローマップ、SDF、フリップブック、しきい値マップ、オプティカルフロー / モーションベクター、ブルーム・トーンマップ・グレード、デカール用の焦げ跡・ひび割れ・飛び散り、トゥーン化）、シミュレーション（パーティクル、2D / 3D 煙・炎・燃焼、剛体、液体、波紋）、ボリューム（カール・渦などのベクトル場、流線、移流、ディテール付加、メッシュ→SDF、トゥーン用の丸いパフ）、エフェクトのレイヤー（スプライト・パーティクル・メッシュ・リボン・ビーム・デカール・ライト） |
-| 外部メッシュの読み込み | `geo.load` で OBJ / glTF・GLB / FBX / PLY / STL を読む。glTF / FBX のアニメーション（ノード・スキニング・ブレンドシェイプ）と連番ファイル（`mesh.$F4.obj`）はプロジェクトのフレームに自動で追従し、静止ファイルはフレームごとに読み直さない。`geo.matchsize` で大きさと接地を合わせる |
-| サブネット・アセット・ループ | `flow.subnet` でノードをまとめ、パラメータを公開して（`ch("../name")`、スニペットからも読める）`.vfxasset` のアセット（`asset.<名前>` のノード型）として別プロジェクトで再利用する。`flow.repeat`（繰り返し）と `flow.foreach`（破片・連結成分・点ごと）のループ。組み込みアセット付き |
-| 剛体 | `sim.rigidbody`: 破片どうし・地面・コライダーとの衝突、接着と衝撃による段階的な破壊。結果を VAT（rigid）やポイントキャッシュに焼く |
-| 液体 | `sim.liquid`（FLIP）→ `geo.particlesurface` で表面メッシュ化 → 流体 VAT（`out.vat` の fluid モード、フレームごとに三角形数が変わる）。`sim.ripple` で水面の波紋、`vol.frommesh` / `geo.isosurface` でメッシュとボリュームの相互変換 |
-| 式とラングル | パラメータの各成分に式（`"=$F * 0.1"`）。VEX 風の VEXpr で点・ピクセル・ボクセルごとのスニペットを書ける（関数一覧は `get_guide {topic: "expressions"}`） |
-| プレビュー | ジオメトリ・ボリュームのレンダリング、6 方向ライトマップ、画像のチャンネル / タイル表示、フレームのコンタクトシート |
-| 完成形のプレビュー | `fx.sprite` / `fx.particles` / `fx.mesh` / `fx.light` のレイヤーを UE のマテリアル相当（加算・半透明・SubUV・エロージョン・UV スクロール・歪み・ソフトパーティクル）で重ね、`fx.timeshift` / `fx.merge` / `fx.scene`（環境・ブルーム・トーンマップ・カメラ）で組んで、エフェクトそのものをビューポートや `img.renderscene` で再生する。`out.effect` で書き出すと、インポートスクリプトがレイヤーごとの UE マテリアル（`M_FX_*`）を作り、Niagara での組み立て手順を出す。`fx.decal` で焦げ跡・ひび割れ・飛び散りを地面や不透明メッシュに投影し（`img.scorch` / `img.cracks` / `img.splatter`）、UE の Deferred Decal マテリアルと配置（回転子・Decal Size・Sort Order）を書き出す |
-| リボンとビーム | `fx.ribbon`（カーブ・動く点の軌跡・剣の刃が掃いた面・ribbon id 付きパーティクルから帯を作る。長さと年齢に沿った幅 / 色 / アルファ、タイル・スクロールする UV）と `fx.beam`（2 点間のレーザー・電撃のアーク: 滑らかな揺れ・複数本・明滅・たわみ）。プレビューは CPU / GPU で同じ展開。書き出しは Niagara の Ribbon Renderer / Dynamic Beam の手順と `Used with Niagara Ribbons` 付きマテリアル、Niagara 無しで使うためのベイク済みメッシュ（`out.mesh` / `out.vat`） |
-| トゥーン | `vol.puffs`（丸いパフの塊、burst / ループする stream、熱）→ `img.rendervolume` の `shading: "toon"`（段の陰影・硬いアルファ・輪郭線・重なりの線・リム、CPU / GPU）→ フリップブック。`img.toon` で任意の画像・2D シムをセル調に |
-| GPU レンダラ | CPU（決定的な基準実装）と GPU（OpenGL、ボリュームやエフェクトのシーンで大幅に高速）を切り替えられる。`--renderer cpu\|gpu\|auto`、環境変数 `VFXTOOL_RENDERER`、コマンド `set_renderer`。GPU が使えなければ理由を添えて CPU に落ちる |
-| 品質 | 高次移流（MacCormack）と燃焼（燃料・着火・発熱・すす）の煙・炎、ボリュームのディテール付加（`vol.upres`）、多重散乱近似・黒体放射・ディテールノイズのボリューム描画、ブルーム・トーンマップ・グレード、フリップブックのスーパーサンプル・内容に合わせた切り抜き・エッジパディング・プリマルチプライ・非等間隔タイミング・HDR 発光スケール・高品質モーションベクター（インポートスクリプトがマテリアルに反映） |
-| UE5 出力 | PNG8/16・TGA・EXR16/32・HDR、glTF（.glb）・ASCII FBX・OBJ、FGA ベクトル場、ポイントキャッシュ（hbjson / hjson / hcsv）、OpenVDB（`.vdb` 連番。UE の Sparse Volume Texture / Heterogeneous Volume 用）、フリップブック（SubUV + モーションベクター）、VAT（soft / rigid / fluid、HLSL 付き）、エフェクト記述（`FX_<名前>.json`）。マニフェストと UE 用インポートスクリプト（マテリアル生成付き）を自動生成。マテリアルは Niagara 用のほか、`material_target` でパーティクル不要の版（スタティックメッシュや板ポリに貼るだけで再生する `*_Standalone`）も作れる |
-| 操作 | <!-- gen:command_count -->38<!-- /gen:command_count --> 個のコマンドを GUI・CLI・MCP で共有。undo / redo、原子的な一括編集（`edit_graph`）、回復方法を示すエラー、レシピ、エージェント向けガイド |
-| MCP | 新旧両方の版（2026-07-28 ステートレスと 2025-11-25 以前）、stdio / Streamable HTTP / stdio↔HTTP ブリッジ |
+## 目次
 
-## ビルド
+- [はじめる](#はじめる)（ビルド → レシピを開く → 書き出す → UE5 に取り込む）
+- [AI エージェントから使う（MCP）](#ai-エージェントから使うmcp)
+- [できること](#できること)
+- [レシピ一覧](#レシピ一覧)
+- [UE5 への取り込み（詳細）](#ue5-への取り込み詳細)
+- [困ったとき](#困ったとき)
+- [もっと知る](#もっと知る)
+- [開発者向け](#開発者向け)
 
-必要なもの: CMake 3.24 以上、C++20 コンパイラ（検証済みは macOS / Apple Silicon の Apple Clang）、Python 3（インポートスクリプトのテストと仕様トレース）。外部ライブラリは `third_party/` に同梱した小さなもの（メッシュ読み込みの cgltf・ufbx を含む）だけで、GUI を有効にすると Dear ImGui（docking 版）と GLFW を FetchContent で取得する（初回はネットワークが必要）。
+## はじめる
+
+### 1. 必要なもの
+
+- CMake 3.24 以上
+- C++20 コンパイラ（検証済みは macOS / Apple Silicon の Apple Clang）
+- Python 3（テスト用）
+- 初回ビルドのネットワーク接続（GUI 用の Dear ImGui と GLFW を取得する）
+- 取り込み先の Unreal Engine 5（Python Editor Script Plugin を有効にする）
+
+ほかの外部ライブラリは `third_party/` に同梱している。
+
+### 2. ビルド
 
 ```sh
-# GUI + CLI + テスト
+git clone https://github.com/temonosu/MEUE5.git VFXTool
+cd VFXTool
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-
-# GUI なし（ヘッドレス環境・CI）
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVFX_BUILD_GUI=OFF
-
-# テスト（モジュール別のテスト、CLI のスモーク。docs/ がある環境では仕様トレースも）
-ctest --test-dir build --output-on-failure
 ```
 
-| CMake オプション | 既定 | 内容 |
-|---|---|---|
-| `VFX_BUILD_GUI` | ON | デスクトップ GUI `vfxtool` をビルドする |
-| `VFX_BUILD_TESTS` | ON | `test_<module>` と CTest を登録する |
-| `VFX_BUILD_GPU` | ON | GPU レンダラ（OpenGL）をビルドする。OFF でも全体がビルドでき、CPU レンダラだけになる |
+`build/vfxtool`（GUI）と `build/vfxtool-cli`（CLI と MCP サーバー）ができる。GUI が要らなければ `-DVFX_BUILD_GUI=OFF` を付ける。
 
-できるもの: `build/vfxtool`（GUI）、`build/vfxtool-cli`（CLI と MCP サーバー）、`build/test_*`。
-
-## クイックスタート
-
-### GUI
+macOS では、Finder や Dock から起動できるアプリにもできる。
 
 ```sh
-build/vfxtool                         # 空のプロジェクト。MCP サーバーが http://127.0.0.1:7801/mcp で待ち受ける
-build/vfxtool --recipe fire_flipbook  # レシピを適用して起動
-build/vfxtool my.vfxproj --no-mcp     # プロジェクトを開く。MCP サーバーなし
+tools/make_macos_app.sh    # build/VFXTool.app を作る。「アプリケーション」フォルダへコピーして使う
 ```
 
-macOS では、アイコンのダブルクリックや Dock から起動できるアプリにもできる。
+GUI をビルドし直したら、このスクリプトも実行し直す。
+
+### 3. レシピを開いて見る
+
+レシピは、完成したノードグラフの作例。まず 1 本開いて動かしてみるのが早い。
 
 ```sh
-tools/make_macos_app.sh               # build/VFXTool.app を作る（GUI をビルドし直したら再実行）
+build/vfxtool --recipe fire_flipbook
 ```
 
-できた `VFXTool.app` を「アプリケーション」フォルダや Dock に置いて起動する。Finder から起動したときの作業フォルダはホームフォルダになる。
+GUI の使い方:
 
-メニューの Recipes からレシピを選び、Node Graph でノードを選んで Parameters を編集し、Viewport で確認して File → Export Assets… で書き出す。
+- メニューの **Recipes** から別のレシピを選べる。
+- **Node Graph** でノードを選び、**Parameters** で値を変える。
+- 結果は **Viewport** に出る。
 
-### CLI
+GUI を使わない場合は、プロジェクトファイルを作ってプレビュー画像を出す。
 
 ```sh
-build/vfxtool-cli recipes                                     # レシピ一覧
-build/vfxtool-cli call apply_recipe '{"name":"slash_trail"}' --project slash.vfxproj --save
-build/vfxtool-cli render slash.vfxproj --node <ノード名> --out preview.png --size 512 --renderer gpu
-build/vfxtool-cli export slash.vfxproj --dir out              # out.* ノードをすべて書き出す
-build/vfxtool-cli batch script.json --project fx.vfxproj --save   # [{"command": ..., "args": {...}}, ...] を順に実行
-build/vfxtool-cli nodes --markdown                            # ノード型の一覧
-build/vfxtool-cli commands                                    # コマンド（= MCP ツール）の一覧
-build/vfxtool-cli assets                                      # 再利用できるアセットの一覧
+build/vfxtool-cli call apply_recipe '{"name":"fire_flipbook"}' --project fire.vfxproj --save
+build/vfxtool-cli render fire.vfxproj --node edge_fade --frame 30 --out preview.png --size 512
 ```
 
-コマンドの引数と結果は `vfxtool-cli commands --json`（各コマンドの JSON Schema）と `vfxtool-cli call get_guide` で確認できる。
+### 4. 書き出す
 
-### MCP（AI エージェントから使う）
+GUI では **File → Export Assets…** を使う。CLI では次のようにする。
 
 ```sh
-# stdio（エージェントがサーバーを起動する）
+build/vfxtool-cli export fire.vfxproj --dir out
+```
+
+出力先には次の 3 種類ができる。
+
+- アセット（この例では `T_Fire_SubUV8x8.png` と `T_Fire_MV.png`）
+- `export_manifest.json`
+- UE 用のインポートスクリプト `import_to_unreal.py`
+
+### 5. UE5 に取り込む
+
+UE5 エディタの **Output Log** で次を実行する。
+
+```
+py "<出力先の絶対パス>/import_to_unreal.py"
+```
+
+テクスチャやメッシュ、マテリアルが `/Game/VFX/Generated` に作られる。最後の行が `done: N imported, N skipped, N failed` になれば完了。
+
+次の一歩:
+
+- 別のレシピを開いてみる。一覧は `build/vfxtool-cli recipes`、または下の[レシピ一覧](#レシピ一覧)を見る。
+- 完成形のエフェクトを見るなら `explosion_complete`、`sword_trail_complete`、`magic_hit_complete` がよい。
+- ノードを足して自分で組むときは、`build/vfxtool-cli call get_guide` で使い方を読む。
+
+## AI エージェントから使う（MCP）
+
+エージェントに MCP サーバーを登録すると、「爆発のフリップブックを作って」のような指示でノードの組み立てから書き出しまで任せられる。GUI と同じ <!-- gen:command_count -->38<!-- /gen:command_count --> 個のコマンドがツールとして使える。
+
+Claude Code の例:
+
+```sh
+# エージェントがサーバーを起動する（stdio）
 claude mcp add --transport stdio vfx -- /abs/path/build/vfxtool-cli mcp --stdio
 
-# HTTP（起動中の GUI、または `vfxtool-cli mcp --http` に接続する）
+# 起動中の GUI に接続する（HTTP）。GUI は起動すると http://127.0.0.1:7801/mcp で待ち受ける
 claude mcp add --transport http vfx-http http://127.0.0.1:7801/mcp
-
-# stdio しか使えないクライアントから起動中の GUI へ
-/abs/path/build/vfxtool-cli mcp --connect http://127.0.0.1:7801/mcp
 ```
 
-ほかのクライアントも同じコマンドを登録する（`/abs/path` は `vfxtool-cli` の絶対パス）。
+HTTP で GUI につなぐと、エージェントの操作が GUI の Activity パネルに出る。GUI を MCP なしで起動するときは `--no-mcp` を付ける。
+
+ほかのクライアントの設定（`/abs/path` は `vfxtool-cli` の絶対パス）:
 
 | クライアント | 設定ファイル | 書き方 |
 |---|---|---|
-| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`（stdio のみ。GUI へは `"args": ["mcp", "--connect", "http://127.0.0.1:7801/mcp"]`） |
+| Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`（stdio のみ。起動中の GUI へは `"args": ["mcp", "--connect", "http://127.0.0.1:7801/mcp"]`） |
 | Cursor | `.cursor/mcp.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`、HTTP は `{"url": "http://127.0.0.1:7801/mcp"}` |
 | VS Code | `.vscode/mcp.json` | `{"servers": {"vfx": {"type": "stdio", "command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`、HTTP は `{"type": "http", "url": …}` |
-| Codex CLI | `~/.codex/config.toml` | `[mcp_servers.vfx]` に `command = "/abs/path/vfxtool-cli"`、`args = ["mcp", "--stdio"]`（重いクックでは `tool_timeout_sec` を延ばす） |
+| Codex CLI | `~/.codex/config.toml` | `[mcp_servers.vfx]` に `command = "/abs/path/vfxtool-cli"`、`args = ["mcp", "--stdio"]`（重い処理では `tool_timeout_sec` を延ばす） |
 | Gemini CLI | `~/.gemini/settings.json` | `{"mcpServers": {"vfx": {"command": "/abs/path/vfxtool-cli", "args": ["mcp", "--stdio"]}}}`、HTTP は `{"httpUrl": …}` |
 
-エージェントにはまず `get_guide` と `list_recipes` を読ませるとよい（サーバーの instructions にも書いてある）。ガイドには外部メッシュ・液体・完成形のプレビュー・品質・GPU レンダラの作り方も載っている。
+エージェントには最初に `get_guide` と `list_recipes` を読ませるとよい（サーバーの instructions にも書いてある）。MCP は新旧両方の版に対応している（2026-07-28 のステートレス版と 2025-11-25 以前）。
 
-## レシピ
+## できること
+
+**作れるもの**
+
+| 種類 | 例 |
+|---|---|
+| テクスチャ | タイル可能ノイズ、チャンネルパック、法線マップ、フローマップ、魔法陣、デカール用の焦げ跡・ひび割れ・飛び散り |
+| フリップブック | 2D / 3D の煙・炎・爆発のシミュレーションを SubUV アトラスに焼く。モーションベクター、6 方向ライトマップ、トゥーン（セル調）にも対応 |
+| エフェクトメッシュ | 斬撃、リング、衝撃波ドーム、竜巻、雷。UV と頂点カラーのフェード付き |
+| 完成形のエフェクト | スプライト・パーティクル・メッシュ・リボン・ビーム・デカール・ライトを重ねる。UE のマテリアルと Niagara の組み立て手順を書き出す |
+| シミュレーション | パーティクル、剛体（破壊）、液体（FLIP）、水面の波紋。VAT やポイントキャッシュに焼く |
+| ボリューム | ベクトル場（FGA）、OpenVDB（Sparse Volume Texture / Heterogeneous Volume 用） |
+
+**仕組み**
+
+- **外部メッシュ** — `geo.load` で OBJ / glTF・GLB / FBX / PLY / STL を読む。アニメーションと連番ファイルにも対応する。
+- **再利用とループ**
+  - `flow.subnet` でノードをまとめ、`.vfxasset` のアセットとして別のプロジェクトで使う。
+  - `flow.repeat` と `flow.foreach` でループを組む。
+- **式とスニペット**
+  - パラメータに式を書ける（例 `"=$F * 0.1"`）。
+  - VEX 風の言語で、点・ピクセル・ボクセルごとの処理を書ける。
+- **レンダラ**
+  - CPU（決定的な基準実装）と GPU（OpenGL）を切り替えられる。
+  - 指定は `--renderer cpu|gpu|auto`、または環境変数 `VFXTOOL_RENDERER`。
+  - GPU が使えなければ、理由を出して CPU に切り替わる。
+- **UE5 への出力**
+  - 画像は PNG / TGA / EXR / HDR、メッシュは glTF / FBX / OBJ。
+  - ほかに FGA、ポイントキャッシュ、OpenVDB、フリップブック、VAT（soft / rigid / fluid）、エフェクト記述。
+  - マテリアルを作るインポートスクリプトも生成する。
+  - パーティクルを使わずに再生できるマテリアル（`*_Standalone`）も作れる。
+- **操作**
+  - <!-- gen:command_count -->38<!-- /gen:command_count --> 個のコマンドを GUI・CLI・MCP で共有する。
+  - undo / redo と一括編集ができる。エラーには直し方が付く。
+
+## レシピ一覧
+
+<details>
+<summary><!-- gen:recipe_count -->37<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
 
 <!-- gen:recipes:begin -->
 `vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（37 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
@@ -158,25 +215,96 @@ claude mcp add --transport http vfx-http http://127.0.0.1:7801/mcp
 | `vector_field_swirl` | Swirl Vector Field | Vector Field | A 32^3 Niagara vector field (FIELD_SIZE metres, sitting on the ground) made of a vortex with suction and updraft plus divergence-free curl-noise turbulence, exported as VF_SwirlField.fga; the display node shows streamlines seeded near the ground and coloured by speed. |
 <!-- gen:recipes:end -->
 
-## UE5 への取り込み
+</details>
 
-1. `export_assets`（MCP / CLI の `call`）、`vfxtool-cli export <project>`、または GUI の Export Assets… で書き出す。出力先（既定はプロジェクトの `export_dir`、相対パスはプロジェクトファイル基準）にアセットと `export_manifest.json`、`import_to_unreal.py` ができる。
-2. UE5 エディタ（Python Editor Script Plugin を有効にする）の Output Log で Python を選び、`py "<出力先>/import_to_unreal.py"` を実行する。ヘッドレスなら `UnrealEditor-Cmd <Project>.uproject -ExecutePythonScript="<出力先>/import_to_unreal.py" -unattended -nullrhi`（ウィンドウなしでフルエディタが起動する。`-run=pythonscript -script=…` でも取り込めるが、VAT メッシュのビルド設定は反映されない）。
-3. 取り込み先はマニフェストの `ue_content_path`（既定 `/Game/VFX/Generated`、`set_project_settings` で変更）。環境変数 `VFXTOOL_UE_PATH` で上書きできる。
-4. スクリプトはテクスチャ（圧縮設定・sRGB・アドレスをマニフェストから設定）、フリップブック（sRGB のカラーフリップブックには簡易な半透明 Unlit マテリアル `M_<テクスチャ名から T_ を除いた名前>` も作る。プリマルチプライのアトラスはアルファコンポジット、HDR 発光スケールは `EmissiveScale` パラメータになる。マスクや 6 方向ライトマップには作らない）、メッシュ（流体 VAT のバウンズ拡張を含む）、ベクトル場、ポイントキャッシュ、エフェクト（レイヤーごとのマテリアル `M_FX_*` と Niagara の組み立て手順。リボン / ビームのレイヤーは `Used with Niagara Ribbons` 付き、デカールのレイヤーは Deferred Decal のマテリアルと配置の手順で、アクタは置かない）を取り込み、`out.effect` / `out.flipbook` の `material_target` を `standalone` か `both` にすると、パーティクル不要のマテリアル `*_Standalone`（自前の時計で再生。パラメータ StartTime・Loop・EffectTime、エフェクトのレイヤーは寿命カーブを焼いた `T_FX_<名前>_<レイヤー>_Curves.exr` を読む）も作る。最後に `done: N imported, N skipped, N failed` を出し、結果を `import_result.json`（マニフェストと同じ場所）に書く。VAT は復号パラメータをログに出し、付属の `.ush` を自分のマテリアルで使う。ポイントキャッシュには Houdini Niagara プラグインが必要（無ければ警告してスキップ）。`out.vdb` の連番は Sparse Volume Texture として取り込み、ボリュームマテリアル `M_VDB_<名前>` と Heterogeneous Volume アクタの置き方（ログと `steps`）を出す。macOS 版のエディタは .vdb を取り込めないため、macOS では取り込みを飛ばしてマテリアルだけ作る（`VFXTOOL_VDB_IMPORT=1` / `0` で強制）。.vdb は Windows か Linux のエディタで取り込む。
+## UE5 への取り込み（詳細）
 
-Unreal Engine 5.8.4 / 5.9.0 でのヘッドレス取り込み（レシピ 10 本の実出力 30 ファイル）と Blender 5.2 での読み込みを確認済み。.vdb は Blender 5.2（OpenVDB 13）で読み戻しを確認済み。書き出す形式と取り込みの流れは `get_guide {topic: "export"}` にまとめてある。
+**書き出し**
 
-## ドキュメント
+- `export_assets`（MCP / `vfxtool-cli call`）、`vfxtool-cli export <project>`、GUI の Export Assets… のどれでも書き出せる。
+- 出力先は既定でプロジェクトの `export_dir`。相対パスはプロジェクトファイルを基準にする。
 
-使い方の説明はツール自身が持っている。
+**取り込みの実行**
+
+- UE5 エディタの Output Log で `py "<出力先>/import_to_unreal.py"` を実行する。
+- エディタを開かずに取り込む場合:
+
+  ```sh
+  UnrealEditor-Cmd <Project>.uproject -run=pythonscript -script="<出力先>/import_to_unreal.py" -unattended -nullrhi
+  ```
+
+  この方法では、VAT メッシュのビルド設定は反映されない。反映したいときは `-ExecutePythonScript="<出力先>/import_to_unreal.py"` を使う（フルエディタが起動する）。
+
+**取り込み先**
+
+- 既定は `/Game/VFX/Generated`。マニフェストの `ue_content_path` に入っている。
+- 変更するには `set_project_settings` を使うか、環境変数 `VFXTOOL_UE_PATH` で上書きする。
+
+**スクリプトが作るもの**
+
+- **テクスチャ** — 圧縮設定・sRGB・アドレスをマニフェストから設定する。
+- **フリップブック** — sRGB のカラーフリップブックには、簡易な半透明 Unlit マテリアルも作る。HDR 発光スケールは `EmissiveScale` パラメータになる。
+- **メッシュ・ベクトル場・ポイントキャッシュ**
+  - ポイントキャッシュには Houdini Niagara プラグインが必要。無ければ警告してスキップする。
+- **エフェクト**
+  - レイヤーごとにマテリアル `M_FX_*` と、Niagara での組み立て手順を作る。
+  - リボン / ビームのマテリアルは `Used with Niagara Ribbons` 付き。
+  - デカールは Deferred Decal のマテリアルと配置の手順だけを作り、アクタは置かない。
+- **Standalone マテリアル**
+  - `out.effect` / `out.flipbook` の `material_target` を `standalone` か `both` にすると作る。
+  - パーティクル不要で、スタティックメッシュや板ポリに貼るだけで再生する。
+  - パラメータは `StartTime`・`Loop`・`EffectTime`。
+- **VAT** — 復号パラメータをログに出す。付属の `.ush` を自分のマテリアルで使う。
+- **OpenVDB**
+  - Sparse Volume Texture として取り込み、ボリュームマテリアル `M_VDB_<名前>` を作る。
+  - macOS 版のエディタは .vdb を取り込めないので、マテリアルだけ作る。
+- 結果は `import_result.json` に書く。
+
+**検証済みの環境**
+
+- Unreal Engine 5.8.4 / 5.9.0 でのヘッドレス取り込み。
+- Blender 5.2 での読み込み。.vdb の読み戻しも含む。
+
+形式の詳細は `get_guide {topic: "export"}` にある。
+
+## 困ったとき
+
+| 症状 | 対処 |
+|---|---|
+| 初回の cmake が失敗する | GUI 用ライブラリの取得にネットワークが必要。オフラインなら `-DVFX_BUILD_GUI=OFF` で CLI だけビルドする |
+| GPU レンダラが使えない | 理由を出して CPU に切り替わる。`-DVFX_BUILD_GPU=OFF` でも全体がビルドできる |
+| UE で `py` が見つからない | Python Editor Script Plugin を有効にしてエディタを再起動する |
+| ポイントキャッシュが取り込まれない | Houdini Niagara プラグインが必要 |
+| macOS で .vdb が取り込まれない | macOS 版の UE エディタの制限。Windows か Linux のエディタで取り込む。マテリアルは作られる |
+| Finder から起動したアプリで相対パスがずれる | 作業フォルダがホームフォルダになるため。絶対パスを使う |
+| 重いシミュレーションでエージェントがタイムアウトする | クライアント側のツールのタイムアウトを延ばす |
+
+## もっと知る
+
+詳しい使い方はツール自身が持っている。
 
 | 入口 | 内容 |
 |---|---|
-| `get_guide`（MCP / `vfxtool-cli call get_guide '{"topic": "…"}'`、GUI のヘルプ） | `overview`（データ型・規約・作業の流れ）、`expressions`（式とスニペット、組み込み関数の一覧）、`workflows`（ノイズ、フリップブック、6 方向ライト、エフェクトメッシュ、外部メッシュ、液体、トゥーン、実ボリューム、完成形のプレビュー（リボン・ビーム）、デカール、品質、GPU レンダラ など）、`subnets`（サブネット・アセット・ループ）、`export`（UE5 への取り込み） |
-| `vfxtool-cli nodes --markdown` | 全ノード型とパラメータ、説明 |
-| `vfxtool-cli commands --json` | 全コマンド（= MCP ツール）と引数のスキーマ |
-| `vfxtool-cli recipes` / `assets` | レシピとアセットの一覧 |
-| `examples/` | エージェントが MCP だけで作った作例 |
+| `get_guide`（MCP、`vfxtool-cli call get_guide '{"topic": "…"}'`、GUI の Help） | 次のトピックがある。<br>`overview`: データ型・規約・作業の流れ<br>`expressions`: 式とスニペット、組み込み関数<br>`workflows`: ノイズ、フリップブック、6 方向ライト、液体、トゥーン、リボン、デカール、GPU など<br>`subnets`: サブネット・アセット・ループ<br>`export`: UE5 への取り込み |
+| `vfxtool-cli nodes --markdown` | 全ノード型のパラメータと説明 |
+| `vfxtool-cli commands --json` | 全コマンド（= MCP ツール）の引数のスキーマ |
+| `vfxtool-cli recipes` / `vfxtool-cli assets` | レシピとアセットの一覧 |
+| `vfxtool-cli batch script.json --project fx.vfxproj --save` | `[{"command": ..., "args": {...}}, ...]` を順に実行する |
 
-仕様書（要求・設計・トレーサビリティ）は開発者のローカルの `docs/` にあり、git では配布していない。
+## 開発者向け
+
+| CMake オプション | 既定 | 内容 |
+|---|---|---|
+| `VFX_BUILD_GUI` | ON | デスクトップ GUI `vfxtool` をビルドする |
+| `VFX_BUILD_TESTS` | ON | `test_<module>` と CTest を登録する |
+| `VFX_BUILD_GPU` | ON | GPU レンダラ（OpenGL）をビルドする |
+
+```sh
+ctest --test-dir build --output-on-failure   # モジュール別のテストと CLI のスモークテスト
+```
+
+- **仕様駆動で開発している。**
+  - 要求 ID（`REQ-…`）ごとにテスト（`TEST_CASE("REQ-…: …")`）を書く。
+  - 仕様とテストの対応は `tools/trace.py` で検査する。
+  - 仕様書（`docs/`）は開発者のローカルで管理していて、リポジトリには含めていない。無くてもビルドとテストは通る。
+- **README の一部は自動生成している。** ノード数・コマンド数・レシピ一覧は `tools/gen_docs.py` が `vfxtool-cli` の出力から作る。
