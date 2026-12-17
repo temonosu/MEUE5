@@ -1,0 +1,4874 @@
+{
+  "vfxtool": "project",
+  "version": 1,
+  "recipe": {
+    "title": "Wave Cannon (complete effect)",
+    "category": "Effect",
+    "description": "A big charged energy cannon shot as a finished effect, previewed with bloom and ACES. Charge (frames 0-40): energy particles spiral into the muzzle (sim.particles attractor + vortex), a swirling plasma orb grows (vortex flow map), rings close in and a spiral of light spins in front of the muzzle while a blue light ramps up. Fire (40): a flash, two shock rings and a refracting shock bubble at the muzzle; the beam shoots to the target in 4 frames - a white-hot core, an inner plasma and a thick body whose plasma and torn erosion edges flow along it (img.flowmap along_u, flow_target both), two spiral ribbons wound around it, flickering arcs and a heat-haze layer. Impact (44-78): a flash, a swirling energy splash, ground shock waves, sparks, glowing cracks and a scorch mark (decals), an orange light, and a combustion simulation (sim.smoke3d) drawn as a real fx.volume layer: the beam keeps feeding the fireball while it hits. End (78-110): the beam thins and erodes away, the fire dies and the smoke rises and lingers. Exports every texture (flow maps linear BC7), the ring and bubble meshes, the particle caches and FX_WaveCannon.json (material_target both; the volume layer as an OpenVDB sequence + Heterogeneous Volume material and a flipbook fallback)."
+  },
+  "settings": {
+    "name": "WaveCannon",
+    "fps": 30.0,
+    "frame_start": 0,
+    "frame_end": 110,
+    "export_dir": "export",
+    "ue_content_path": "/Game/VFX/Generated",
+    "globals": {
+      "SEED": 0.0
+    }
+  },
+  "display_node": "wave_cannon_fx",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "jet_flow",
+      "type": "img.flowmap",
+      "pos": [
+        0.0,
+        0.0
+      ],
+      "comment": "Flow of the beam: along it (+u), fastest in the middle (shear), bent by curl noise; B = phase noise.",
+      "params": {
+        "mode": "along_u",
+        "width": 256,
+        "height": 64,
+        "strength": 0.9,
+        "shear": 0.7,
+        "turbulence": 0.6,
+        "scale": 4,
+        "seed": {
+          "expr": "$SEED"
+        },
+        "phase_noise": true,
+        "phase_scale": 3,
+        "blur": 2
+      },
+      "inputs": {}
+    },
+    {
+      "id": 2,
+      "name": "swirl_flow",
+      "type": "img.flowmap",
+      "pos": [
+        0.0,
+        160.0
+      ],
+      "comment": "Swirl for the charge orb and the impact splash.",
+      "params": {
+        "mode": "vortex",
+        "width": 128,
+        "height": 128,
+        "strength": 0.7,
+        "blur": 3
+      },
+      "inputs": {}
+    },
+    {
+      "id": 3,
+      "name": "plasma_noise",
+      "type": "img.noise",
+      "pos": [
+        220.0,
+        0.0
+      ],
+      "comment": "Plasma filaments, stretched along the beam (u).",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "scale": 5,
+        "stretch": [
+          0.35,
+          1.0
+        ],
+        "octaves": 5,
+        "seed": {
+          "expr": "$SEED + 1"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 4,
+      "name": "plasma_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        0.0
+      ],
+      "comment": "Contrast for the filaments.",
+      "params": {
+        "in_black": 0.38,
+        "in_white": 0.85,
+        "gamma": 1.1,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "plasma_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 5,
+      "name": "across",
+      "type": "img.gradient",
+      "pos": [
+        220.0,
+        160.0
+      ],
+      "comment": "Soft profile across the beam (0 at both edges).",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "mirror",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.2,
+              "value": 0.3
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 0.3
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 6,
+      "name": "plasma_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        0.0
+      ],
+      "comment": "Filaments x profile: the beam texture (tiles along u).",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "plasma_levels",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "across",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 7,
+      "name": "orb_noise",
+      "type": "img.noise",
+      "pos": [
+        220.0,
+        320.0
+      ],
+      "comment": "Ridged noise: plasma filaments for the orb and the impact splash.",
+      "params": {
+        "width": 128,
+        "height": 128,
+        "scale": 4,
+        "fractal": "ridged",
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED + 2"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 8,
+      "name": "orb_levels",
+      "type": "img.levels",
+      "pos": [
+        440.0,
+        320.0
+      ],
+      "comment": "Thin, bright filaments.",
+      "params": {
+        "in_black": 0.25,
+        "in_white": 0.9,
+        "gamma": 1.4,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "orb_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "name": "orb_shape",
+      "type": "img.gradient",
+      "pos": [
+        440.0,
+        480.0
+      ],
+      "comment": "Radial falloff: transparent border so the flowed lookups never reach the clamp edge.",
+      "params": {
+        "width": 128,
+        "height": 128,
+        "type": "radial",
+        "start": [
+          0.5,
+          0.5
+        ],
+        "end": [
+          0.5,
+          0.06
+        ],
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.45,
+              "value": 0.7
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 10,
+      "name": "orb_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        320.0
+      ],
+      "comment": "Orb texture.",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "orb_levels",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "orb_shape",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "name": "tear_noise",
+      "type": "img.noise",
+      "pos": [
+        220.0,
+        480.0
+      ],
+      "comment": "Noise of the beam body's erosion.",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "scale": 6,
+        "stretch": [
+          0.5,
+          1.0
+        ],
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED + 3"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 12,
+      "name": "tear_profile",
+      "type": "img.gradient",
+      "pos": [
+        440.0,
+        640.0
+      ],
+      "comment": "Profile across the body for the erosion: the edges erode first.",
+      "params": {
+        "width": 256,
+        "height": 64,
+        "type": "linear",
+        "start": [
+          0.5,
+          0.0
+        ],
+        "end": [
+          0.5,
+          1.0
+        ],
+        "repeat": "mirror",
+        "ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.1,
+              "value": 0.0
+            },
+            {
+              "pos": 0.5,
+              "value": 1.0
+            },
+            {
+              "pos": 0.9,
+              "value": 0.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 13,
+      "name": "tear_tex",
+      "type": "img.blend",
+      "pos": [
+        660.0,
+        480.0
+      ],
+      "comment": "Erosion map of the beam body (noise x profile): flowed with the plasma, it tears the edges like a fluid.",
+      "params": {
+        "mode": "multiply",
+        "channels": "rgb"
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "tear_noise",
+            "output": 0
+          }
+        ],
+        "b": [
+          {
+            "node": "tear_profile",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "name": "ring_noise",
+      "type": "img.noise",
+      "pos": [
+        0.0,
+        320.0
+      ],
+      "comment": "Streaky noise: erosion of the shock rings, distortion (heat haze) of the haze layers.",
+      "params": {
+        "width": 256,
+        "height": 256,
+        "scale": 6,
+        "stretch": [
+          4,
+          1
+        ],
+        "octaves": 4,
+        "seed": {
+          "expr": "$SEED + 4"
+        },
+        "tileable": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 15,
+      "name": "streak_tex",
+      "type": "img.pattern",
+      "pos": [
+        0.0,
+        480.0
+      ],
+      "comment": "Bright dashes for the spiral ribbons (scrolled along them).",
+      "params": {
+        "width": 256,
+        "height": 32,
+        "pattern": "stripes",
+        "frequency": [
+          3,
+          1
+        ],
+        "thickness": 0.6,
+        "softness": 0.5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 16,
+      "name": "scorch_tex",
+      "type": "img.scorch",
+      "pos": [
+        0.0,
+        640.0
+      ],
+      "comment": "Scorch mark of the impact with ember mask.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "radius": 0.36,
+        "core": 0.3,
+        "rays": 28,
+        "ray_length": 0.5,
+        "embers": 0.8,
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 17,
+      "name": "scorch_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        640.0
+      ],
+      "comment": "Soot colour + coverage.",
+      "params": {
+        "r_default": 0.012,
+        "g_default": 0.01,
+        "b_default": 0.009
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "scorch_tex",
+            "output": "soot"
+          }
+        ]
+      }
+    },
+    {
+      "id": 18,
+      "name": "scorch_embers",
+      "type": "img.channelpack",
+      "pos": [
+        440.0,
+        640.0
+      ],
+      "comment": "Ember glow mask.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ],
+        "g": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ],
+        "b": [
+          {
+            "node": "scorch_tex",
+            "output": "embers"
+          }
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "name": "impact_cracks",
+      "type": "img.cracks",
+      "pos": [
+        0.0,
+        800.0
+      ],
+      "comment": "Radial cracks around the impact.",
+      "params": {
+        "width": 512,
+        "height": 512,
+        "pattern": "radial",
+        "radius": 0.46,
+        "cells": 12,
+        "crack_width": 0.014,
+        "branches": 2,
+        "glow_width": 0.5,
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 20,
+      "name": "crack_rgba",
+      "type": "img.channelpack",
+      "pos": [
+        220.0,
+        800.0
+      ],
+      "comment": "Crack colour + coverage.",
+      "params": {
+        "r_default": 0.025,
+        "g_default": 0.018,
+        "b_default": 0.014
+      },
+      "inputs": {
+        "a": [
+          {
+            "node": "impact_cracks",
+            "output": "mask"
+          }
+        ]
+      }
+    },
+    {
+      "id": 21,
+      "name": "crack_nrm",
+      "type": "img.normalmap",
+      "pos": [
+        440.0,
+        800.0
+      ],
+      "comment": "Crack normal map.",
+      "params": {
+        "strength": 2.5,
+        "format": "directx"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "impact_cracks",
+            "output": "height"
+          }
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "name": "crack_growth",
+      "type": "img.channelpack",
+      "pos": [
+        660.0,
+        800.0
+      ],
+      "comment": "Growth (erosion grow).",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "impact_cracks",
+            "output": "growth"
+          }
+        ]
+      }
+    },
+    {
+      "id": 23,
+      "name": "crack_glow",
+      "type": "img.channelpack",
+      "pos": [
+        880.0,
+        800.0
+      ],
+      "comment": "Glow inside the cracks.",
+      "params": {},
+      "inputs": {
+        "r": [
+          {
+            "node": "impact_cracks",
+            "output": "glow"
+          }
+        ],
+        "g": [
+          {
+            "node": "impact_cracks",
+            "output": "glow"
+          }
+        ],
+        "b": [
+          {
+            "node": "impact_cracks",
+            "output": "glow"
+          }
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "name": "ring_disk",
+      "type": "geo.disk",
+      "pos": [
+        1100.0,
+        0.0
+      ],
+      "comment": "Thin ring (radial uv): charge rings and shock waves.",
+      "params": {
+        "inner_radius": 0.8,
+        "outer_radius": 1.0,
+        "segments": 96,
+        "rings": 2,
+        "uv_mode": "radial",
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 25,
+      "name": "thin_ring",
+      "type": "geo.disk",
+      "pos": [
+        1100.0,
+        800.0
+      ],
+      "comment": "Thinner ring for the ground shock waves.",
+      "params": {
+        "inner_radius": 0.94,
+        "outer_radius": 1.0,
+        "segments": 128,
+        "rings": 2,
+        "uv_mode": "radial",
+        "orientation": "xz"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 26,
+      "name": "haze_sphere",
+      "type": "geo.sphere",
+      "pos": [
+        1100.0,
+        160.0
+      ],
+      "comment": "Sphere for the refracting shock bubble at the muzzle.",
+      "params": {
+        "radius": 1.0,
+        "rows": 24,
+        "columns": 48
+      },
+      "inputs": {}
+    },
+    {
+      "id": 27,
+      "name": "spiral_a_curve",
+      "type": "geo.spiral",
+      "pos": [
+        1100.0,
+        320.0
+      ],
+      "comment": "Helix around the beam axis (built along +Y, from the muzzle).",
+      "params": {
+        "radius_start": 0.6,
+        "radius_end": 1.1,
+        "height": 8.3217,
+        "turns": 4.5,
+        "points": 360
+      },
+      "inputs": {}
+    },
+    {
+      "id": 28,
+      "name": "spiral_a_place",
+      "type": "geo.transform",
+      "pos": [
+        1320.0,
+        320.0
+      ],
+      "comment": "Spins the helix about its own axis (Y, $F x 14 degrees), tilts +Y onto the beam direction and moves it to the muzzle.",
+      "params": {
+        "rotate": [
+          0,
+          {
+            "expr": "$F * 14 + 0"
+          },
+          -110.3949
+        ],
+        "translate": [
+          -4.0,
+          3.2,
+          0.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spiral_a_curve",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 29,
+      "name": "spiral_a_grow",
+      "type": "geo.carve",
+      "pos": [
+        1540.0,
+        320.0
+      ],
+      "comment": "Grows with the beam (end) and is pulled off the muzzle when the beam stops (start).",
+      "params": {
+        "start": {
+          "expr": "fit($F, 78, 88, 0, 1)"
+        },
+        "end": {
+          "expr": "fit($F, 40, 44, 0.03, 1)"
+        }
+      },
+      "inputs": {
+        "curve": [
+          {
+            "node": "spiral_a_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 30,
+      "name": "spiral_b_curve",
+      "type": "geo.spiral",
+      "pos": [
+        1100.0,
+        480.0
+      ],
+      "comment": "Helix around the beam axis (built along +Y, from the muzzle).",
+      "params": {
+        "radius_start": 0.6,
+        "radius_end": 1.1,
+        "height": 8.3217,
+        "turns": 4.5,
+        "points": 360
+      },
+      "inputs": {}
+    },
+    {
+      "id": 31,
+      "name": "spiral_b_place",
+      "type": "geo.transform",
+      "pos": [
+        1320.0,
+        480.0
+      ],
+      "comment": "Spins the helix about its own axis (Y, $F x 14 degrees), tilts +Y onto the beam direction and moves it to the muzzle.",
+      "params": {
+        "rotate": [
+          0,
+          {
+            "expr": "$F * 14 + 180"
+          },
+          -110.3949
+        ],
+        "translate": [
+          -4.0,
+          3.2,
+          0.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spiral_b_curve",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 32,
+      "name": "spiral_b_grow",
+      "type": "geo.carve",
+      "pos": [
+        1540.0,
+        480.0
+      ],
+      "comment": "Grows with the beam (end) and is pulled off the muzzle when the beam stops (start).",
+      "params": {
+        "start": {
+          "expr": "fit($F, 78, 88, 0, 1)"
+        },
+        "end": {
+          "expr": "fit($F, 40, 44, 0.03, 1)"
+        }
+      },
+      "inputs": {
+        "curve": [
+          {
+            "node": "spiral_b_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 33,
+      "name": "vortex_curve",
+      "type": "geo.spiral",
+      "pos": [
+        1100.0,
+        640.0
+      ],
+      "comment": "Flat spiral: the charge vortex in front of the muzzle.",
+      "params": {
+        "radius_start": 0.3,
+        "radius_end": 2.6,
+        "height": 0,
+        "turns": 2.5,
+        "points": 160
+      },
+      "inputs": {}
+    },
+    {
+      "id": 34,
+      "name": "vortex_place",
+      "type": "geo.transform",
+      "pos": [
+        1320.0,
+        640.0
+      ],
+      "comment": "Spins it and faces it along the beam.",
+      "params": {
+        "rotate": [
+          0,
+          {
+            "expr": "$F * -9"
+          },
+          -110.3949
+        ],
+        "translate": [
+          -3.688,
+          3.084,
+          0.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "vortex_curve",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 35,
+      "name": "barrel_geo",
+      "type": "geo.tube",
+      "pos": [
+        1100.0,
+        960.0
+      ],
+      "comment": "Cannon barrel along +Y (wide breech at the bottom, muzzle at the top).",
+      "params": {
+        "radius": [
+          0.5,
+          0.4
+        ],
+        "height": 2.6,
+        "rows": 2,
+        "columns": 40,
+        "caps": true
+      },
+      "inputs": {}
+    },
+    {
+      "id": 36,
+      "name": "barrel_place",
+      "type": "geo.transform",
+      "pos": [
+        1320.0,
+        960.0
+      ],
+      "comment": "Tilts the barrel onto the beam axis; its mouth ends 15 cm behind the muzzle point.",
+      "params": {
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "translate": [
+          -5.3591,
+          3.7053,
+          0.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "barrel_geo",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 37,
+      "name": "coil_band",
+      "type": "geo.tube",
+      "pos": [
+        1100.0,
+        1280.0
+      ],
+      "comment": "One glowing band around the barrel.",
+      "params": {
+        "radius": [
+          0.47,
+          0.47
+        ],
+        "height": 0.09,
+        "rows": 1,
+        "columns": 40
+      },
+      "inputs": {}
+    },
+    {
+      "id": 38,
+      "name": "coil_bands",
+      "type": "geo.array",
+      "pos": [
+        1320.0,
+        1280.0
+      ],
+      "comment": "Three bands behind the muzzle.",
+      "params": {
+        "mode": "linear",
+        "count": 3,
+        "translate": [
+          0,
+          -0.32,
+          0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "coil_band",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 39,
+      "name": "coil_place",
+      "type": "geo.transform",
+      "pos": [
+        1540.0,
+        1280.0
+      ],
+      "comment": "Onto the barrel, just behind the mouth.",
+      "params": {
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "translate": [
+          -4.4218,
+          3.3568,
+          0.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "coil_bands",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 40,
+      "name": "tower_geo",
+      "type": "geo.box",
+      "pos": [
+        1100.0,
+        1120.0
+      ],
+      "comment": "Pylon holding the barrel.",
+      "params": {
+        "size": [
+          1.1,
+          3.796,
+          1.3
+        ],
+        "center": [
+          -5.603,
+          1.898,
+          0.0
+        ]
+      },
+      "inputs": {}
+    },
+    {
+      "id": 41,
+      "name": "charge_sim",
+      "type": "sim.particles",
+      "pos": [
+        1760.0,
+        0.0
+      ],
+      "comment": "Energy gathering: particles born in a 5 m ball around the muzzle are pulled in (attractor) and spun around the beam axis (vortex); they die on reaching the orb (step_code). Emission ramps up and stops just before the shot.",
+      "params": {
+        "start_frame": 0,
+        "rate": {
+          "expr": "fit($F, 0, 30, 120, 420) * fit($F, 32, 38, 1, 0)"
+        },
+        "seed": {
+          "expr": "$SEED"
+        },
+        "emitter_shape": "sphere",
+        "emitter_size": [
+          5.0,
+          5.0,
+          5.0
+        ],
+        "emitter_center": [
+          -4.0,
+          3.2,
+          0.0
+        ],
+        "life": [
+          0.9,
+          1.5
+        ],
+        "speed": [
+          0.0,
+          0.6
+        ],
+        "spread": 180,
+        "size": [
+          0.01,
+          0.022
+        ],
+        "gravity": [
+          0,
+          0,
+          0
+        ],
+        "drag": 1.6,
+        "attract_strength": 30,
+        "attract_point": [
+          -4.0,
+          3.2,
+          0.0
+        ],
+        "vortex_strength": 10,
+        "vortex_axis": [
+          0.9373,
+          -0.3485,
+          0.0
+        ],
+        "vortex_center": [
+          -4.0,
+          3.2,
+          0.0
+        ],
+        "turbulence": 3.0,
+        "turbulence_frequency": 0.8,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.25,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "step_code": "if (distance(@P, {-4, 3.2, 0}) < 0.22) @age = @life + 1;"
+      },
+      "inputs": {}
+    },
+    {
+      "id": 42,
+      "name": "spark_sim",
+      "type": "sim.particles",
+      "pos": [
+        1760.0,
+        160.0
+      ],
+      "comment": "Sparks thrown off the impact: a burst when the beam hits, then a stream while it keeps hitting.",
+      "params": {
+        "start_frame": 44,
+        "rate": {
+          "expr": "fit($F, 76, 82, 260, 0)"
+        },
+        "burst_count": 420,
+        "burst_frame": 45,
+        "seed": {
+          "expr": "$SEED + 5"
+        },
+        "emitter_shape": "sphere",
+        "emitter_size": [
+          0.5,
+          0.3,
+          0.5
+        ],
+        "emitter_center": [
+          3.8,
+          0.3,
+          0.0
+        ],
+        "life": [
+          0.4,
+          1.1
+        ],
+        "speed": [
+          4,
+          12
+        ],
+        "direction": [
+          0.35,
+          1,
+          0
+        ],
+        "spread": 75,
+        "size": [
+          0.015,
+          0.035
+        ],
+        "gravity": [
+          0,
+          -9.8,
+          0
+        ],
+        "drag": 1.0,
+        "ground": true,
+        "bounce": 0.3,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.8,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0
+            }
+          ]
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 43,
+      "name": "blast_sim",
+      "type": "sim.smoke3d",
+      "pos": [
+        1760.0,
+        320.0
+      ],
+      "comment": "The impact blast: a combustion sim at the target. The beam feeds fuel, heat and expansion while it hits (HIT..STOP), so the fireball keeps churning; then the fire dies and the soot rises and lingers. 44 cells over 5.6 m (13 cm voxels) keeps the cook short.",
+      "params": {
+        "resolution": 44,
+        "size": [
+          5.2,
+          5.6,
+          5.2
+        ],
+        "center": [
+          4.1,
+          2.8,
+          0.0
+        ],
+        "start_frame": 43,
+        "source_center": [
+          3.8,
+          0.4,
+          0.0
+        ],
+        "source_radius": 0.65,
+        "source_density": {
+          "expr": "0.35 * fit($F, 78, 82, 1, 0)"
+        },
+        "source_temperature": {
+          "expr": "fit($F, 44, 48, 1.6, 0.9) * fit($F, 78, 82, 1, 0)"
+        },
+        "source_velocity": [
+          1.0,
+          2.0,
+          0.0
+        ],
+        "source_noise": 0.5,
+        "source_noise_scale": 2.0,
+        "source_expansion": {
+          "expr": "fit($F, 44, 48, 18, 2.5) * fit($F, 78, 82, 1, 0)"
+        },
+        "combustion": true,
+        "source_fuel": {
+          "expr": "1.2 * fit($F, 74, 78, 1, 0)"
+        },
+        "ignition_temperature": 0.25,
+        "burn_rate": 4.0,
+        "heat_output": 1.0,
+        "soot_output": 0.7,
+        "burn_expansion": 2.5,
+        "flame_lifetime": 0.15,
+        "cooling_model": "radiative",
+        "cooling": 2.0,
+        "buoyancy": 0.45,
+        "vorticity": 3.0,
+        "turbulence": 2.5,
+        "turbulence_scale": 8.0,
+        "turbulence_mask": "density",
+        "turbulence_octaves": 2,
+        "disturbance": 1.0,
+        "disturbance_block": 2,
+        "shredding": 2.0,
+        "dissipation": {
+          "expr": "fit($F, 78, 110, 0.12, 0.5)"
+        },
+        "velocity_damping": 0.4,
+        "advection": "maccormack",
+        "pressure_solver": "mgpcg",
+        "pressure_iterations": 40,
+        "boundary_bottom": "closed",
+        "seed": {
+          "expr": "$SEED"
+        }
+      },
+      "inputs": {}
+    },
+    {
+      "id": 44,
+      "name": "barrel",
+      "type": "fx.mesh",
+      "pos": [
+        1980.0,
+        960.0
+      ],
+      "comment": "The cannon (opaque, lit by the charge light).",
+      "params": {
+        "start_frame": 0,
+        "duration": 111,
+        "blend": "opaque",
+        "lit": true,
+        "tint": [
+          0.2,
+          0.21,
+          0.24,
+          1.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "barrel_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 45,
+      "name": "tower",
+      "type": "fx.mesh",
+      "pos": [
+        1980.0,
+        1120.0
+      ],
+      "comment": "Its pylon.",
+      "params": {
+        "start_frame": 0,
+        "duration": 111,
+        "blend": "opaque",
+        "lit": true,
+        "tint": [
+          0.16,
+          0.16,
+          0.18,
+          1.0
+        ]
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "tower_geo",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 46,
+      "name": "barrel_coils",
+      "type": "fx.mesh",
+      "pos": [
+        1980.0,
+        1280.0
+      ],
+      "comment": "Energy coils on the barrel: they glow up while it charges and pulse on the shot.",
+      "params": {
+        "start_frame": 0,
+        "duration": 94,
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 2.0,
+        "emissive_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.15
+            },
+            {
+              "pos": 0.4043,
+              "value": 1.0
+            },
+            {
+              "pos": 0.4255,
+              "value": 1.8
+            },
+            {
+              "pos": 0.4894,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8298,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.1
+            }
+          ]
+        },
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "coil_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 47,
+      "name": "charge_motes",
+      "type": "fx.particles",
+      "pos": [
+        1980.0,
+        0.0
+      ],
+      "comment": "The gathering energy as velocity-stretched streaks.",
+      "params": {
+        "start_frame": 0,
+        "duration": 42,
+        "facing": "velocity",
+        "stretch": 0.04,
+        "blend": "additive",
+        "emissive": 2.5,
+        "particle_color": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                0.15,
+                0.5,
+                1.0,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                0.45,
+                0.8,
+                1.0,
+                1
+              ]
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "points": [
+          {
+            "node": "charge_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 48,
+      "name": "charge_orb",
+      "type": "fx.sprite",
+      "pos": [
+        1980.0,
+        160.0
+      ],
+      "comment": "The charge orb: swirling plasma (vortex flow map) that grows until the shot.",
+      "params": {
+        "start_frame": 0,
+        "duration": 48,
+        "position": [
+          -4.0,
+          3.2,
+          0.0
+        ],
+        "size": 4.2,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.08
+            },
+            {
+              "pos": 0.7917,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8333,
+              "value": 1.35
+            },
+            {
+              "pos": 1,
+              "value": 0.55
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.1,
+              "value": 1.0
+            },
+            {
+              "pos": 0.9,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "emissive_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 0.7917,
+              "value": 1.2
+            },
+            {
+              "pos": 0.8333,
+              "value": 1.5
+            },
+            {
+              "pos": 1,
+              "value": 0.8
+            }
+          ]
+        },
+        "rotation_speed": 150,
+        "blend": "additive",
+        "emissive": 2.0,
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "flow_strength": 0.3,
+        "flow_period": 0.5,
+        "sort_priority": 3
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 49,
+      "name": "charge_core",
+      "type": "fx.sprite",
+      "pos": [
+        1980.0,
+        320.0
+      ],
+      "comment": "White-hot heart of the orb.",
+      "params": {
+        "start_frame": 4,
+        "duration": 40,
+        "position": [
+          -4.0,
+          3.2,
+          0.0
+        ],
+        "size": 0.5,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.1
+            },
+            {
+              "pos": 0.85,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.4
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 4.0,
+        "tint": [
+          0.8,
+          0.93,
+          1.0,
+          1.0
+        ],
+        "sort_priority": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 50,
+      "name": "charge_ring_1",
+      "type": "fx.mesh",
+      "pos": [
+        2200.0,
+        0.0
+      ],
+      "comment": "Charge ring 1: closes in on the muzzle around the beam axis.",
+      "params": {
+        "start_frame": 2,
+        "duration": 14,
+        "translate": [
+          -3.61,
+          3.055,
+          0.0
+        ],
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 3.0
+            },
+            {
+              "pos": 1,
+              "value": 0.4
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.2
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 0.6
+            }
+          ]
+        },
+        "erosion_softness": 0.15,
+        "edge_color": [
+          0.2,
+          0.8,
+          2.0,
+          1.0
+        ],
+        "edge_width": 0.1,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.6,
+          0.0
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 51,
+      "name": "charge_ring_2",
+      "type": "fx.mesh",
+      "pos": [
+        2200.0,
+        160.0
+      ],
+      "comment": "Charge ring 2: closes in on the muzzle around the beam axis.",
+      "params": {
+        "start_frame": 13,
+        "duration": 14,
+        "translate": [
+          -3.376,
+          2.968,
+          0.0
+        ],
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 2.7
+            },
+            {
+              "pos": 1,
+              "value": 0.4
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.2
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 0.6
+            }
+          ]
+        },
+        "erosion_softness": 0.15,
+        "edge_color": [
+          0.2,
+          0.8,
+          2.0,
+          1.0
+        ],
+        "edge_width": 0.1,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          -0.6,
+          0.0
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 52,
+      "name": "charge_ring_3",
+      "type": "fx.mesh",
+      "pos": [
+        2200.0,
+        320.0
+      ],
+      "comment": "Charge ring 3: closes in on the muzzle around the beam axis.",
+      "params": {
+        "start_frame": 24,
+        "duration": 14,
+        "translate": [
+          -3.142,
+          2.881,
+          0.0
+        ],
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 2.4
+            },
+            {
+              "pos": 1,
+              "value": 0.4
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.2
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 0.6
+            }
+          ]
+        },
+        "erosion_softness": 0.15,
+        "edge_color": [
+          0.2,
+          0.8,
+          2.0,
+          1.0
+        ],
+        "edge_width": 0.1,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.6,
+          0.0
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 53,
+      "name": "charge_vortex",
+      "type": "fx.ribbon",
+      "pos": [
+        2200.0,
+        480.0
+      ],
+      "comment": "Spinning spiral of light in front of the muzzle while it charges.",
+      "params": {
+        "start_frame": 6,
+        "duration": 36,
+        "source": "curves",
+        "width": 0.06,
+        "use_point_width": false,
+        "uv_mode": "stretch",
+        "uv_scroll": [
+          -1.5,
+          0.0
+        ],
+        "blend": "additive",
+        "tint": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "emissive": 2.2,
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.3,
+              "value": 0.9
+            },
+            {
+              "pos": 0.9,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 1.2
+            }
+          ]
+        },
+        "sort_priority": 2
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "vortex_place",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "streak_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 54,
+      "name": "charge_light",
+      "type": "fx.light",
+      "pos": [
+        2200.0,
+        640.0
+      ],
+      "comment": "Blue light of the charge and of the muzzle while it fires.",
+      "params": {
+        "start_frame": 0,
+        "duration": 94,
+        "position": [
+          -3.766,
+          3.113,
+          0.0
+        ],
+        "color": [
+          0.35,
+          0.65,
+          1.0,
+          1.0
+        ],
+        "intensity": 5,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.4043,
+              "value": 0.7
+            },
+            {
+              "pos": 0.4255,
+              "value": 1.6
+            },
+            {
+              "pos": 0.4894,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8298,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "radius": 5.5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 55,
+      "name": "fire_flash",
+      "type": "fx.sprite",
+      "pos": [
+        2420.0,
+        0.0
+      ],
+      "comment": "Muzzle flash of the shot.",
+      "params": {
+        "start_frame": 40,
+        "duration": 5,
+        "position": [
+          -3.688,
+          3.084,
+          0.0
+        ],
+        "size": 2.4,
+        "blend": "additive",
+        "emissive": 2.0,
+        "tint": [
+          0.5,
+          0.8,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 1,
+              "value": 1.4
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "sort_priority": 6
+      },
+      "inputs": {}
+    },
+    {
+      "id": 56,
+      "name": "muzzle_shock_1",
+      "type": "fx.mesh",
+      "pos": [
+        2420.0,
+        160.0
+      ],
+      "comment": "Shock ring 1 pushed out from the muzzle by the shot.",
+      "params": {
+        "start_frame": 40,
+        "duration": 9,
+        "translate": [
+          -3.532,
+          3.026,
+          0.0
+        ],
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 0.35,
+              "value": 1.7999999999999998
+            },
+            {
+              "pos": 1,
+              "value": 2.4
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.1
+            },
+            {
+              "pos": 0.5,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 0.95
+            }
+          ]
+        },
+        "erosion_softness": 0.12,
+        "edge_color": [
+          0.6,
+          1.6,
+          4.0,
+          1.0
+        ],
+        "edge_width": 0.12,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.2,
+          0.0
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 57,
+      "name": "muzzle_shock_2",
+      "type": "fx.mesh",
+      "pos": [
+        2420.0,
+        320.0
+      ],
+      "comment": "Shock ring 2 pushed out from the muzzle by the shot.",
+      "params": {
+        "start_frame": 43,
+        "duration": 10,
+        "translate": [
+          -3.142,
+          2.881,
+          0.0
+        ],
+        "rotate": [
+          0,
+          0,
+          -110.3949
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 0.35,
+              "value": 2.4000000000000004
+            },
+            {
+              "pos": 1,
+              "value": 3.2
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.2,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.1
+            },
+            {
+              "pos": 0.5,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 0.95
+            }
+          ]
+        },
+        "erosion_softness": 0.12,
+        "edge_color": [
+          0.6,
+          1.6,
+          4.0,
+          1.0
+        ],
+        "edge_width": 0.12,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.2,
+          0.0
+        ],
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 58,
+      "name": "muzzle_haze",
+      "type": "fx.mesh",
+      "pos": [
+        2420.0,
+        480.0
+      ],
+      "comment": "Refracting shock bubble (heat haze) around the muzzle.",
+      "params": {
+        "start_frame": 40,
+        "duration": 12,
+        "translate": [
+          -3.61,
+          3.055,
+          0.0
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 3.0
+            }
+          ]
+        },
+        "blend": "alpha",
+        "tint": [
+          0.6,
+          0.8,
+          1.0,
+          0.015
+        ],
+        "emissive": 1.0,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.6,
+              "value": 0.6
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "fresnel_power": 2.0,
+        "fresnel_strength": 1.0,
+        "refraction": 0.14,
+        "distortion_strength": 0.03,
+        "distortion_uv_scroll": [
+          0,
+          0.6
+        ],
+        "sort_priority": 1
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "haze_sphere",
+            "output": 0
+          }
+        ],
+        "distortion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 59,
+      "name": "muzzle_glow",
+      "type": "fx.sprite",
+      "pos": [
+        2420.0,
+        640.0
+      ],
+      "comment": "Swirling glow at the muzzle while the beam fires.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "position": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "size": 1.3,
+        "blend": "additive",
+        "emissive": 2.0,
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "rotation_speed": -200,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.6
+            },
+            {
+              "pos": 0.1,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "flow_strength": 0.35,
+        "flow_period": 0.4,
+        "sort_priority": 4
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 60,
+      "name": "beam_core",
+      "type": "fx.beam",
+      "pos": [
+        2640.0,
+        0.0
+      ],
+      "comment": "White-hot core of the beam (soft band).",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "start": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "end": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "points": 64,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "jitter_amplitude": 0.01,
+        "jitter_frequency": 3,
+        "jitter_speed": 6,
+        "width": 0.24,
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.5
+            },
+            {
+              "pos": 0.05,
+              "value": 1.0
+            },
+            {
+              "pos": 0.95,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.4
+            }
+          ]
+        },
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 2.4,
+        "tint": [
+          0.7,
+          0.9,
+          1.0,
+          1.0
+        ],
+        "sort_priority": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 61,
+      "name": "beam_plasma",
+      "type": "fx.beam",
+      "pos": [
+        2640.0,
+        160.0
+      ],
+      "comment": "Inner plasma: filaments streaming to the target (uv_scroll) and churning along the jet flow map.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "start": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "end": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "points": 64,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "jitter_amplitude": 0.02,
+        "jitter_frequency": 2.5,
+        "jitter_speed": 5,
+        "width": 1.3,
+        "uv_mode": "tile",
+        "tile_length": 1.6,
+        "uv_scroll": [
+          -2.4,
+          0.0
+        ],
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 3.0,
+        "tint": [
+          0.12,
+          0.62,
+          1.0,
+          1.0
+        ],
+        "flow_strength": 0.3,
+        "flow_period": 0.5,
+        "flow_phase_noise": 0.8,
+        "sort_priority": 4
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 62,
+      "name": "beam_body",
+      "type": "fx.beam",
+      "pos": [
+        2640.0,
+        320.0
+      ],
+      "comment": "Thick body: plasma and erosion flowed together give torn, fluid edges with a glowing rim; it erodes away at the end.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "start": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "end": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "points": 64,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "jitter_amplitude": 0.05,
+        "jitter_frequency": 1.5,
+        "jitter_speed": 3,
+        "width": 2.6,
+        "uv_mode": "tile",
+        "tile_length": 2.4,
+        "uv_scroll": [
+          -1.4,
+          0.0
+        ],
+        "width_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.2
+            },
+            {
+              "pos": 0.08,
+              "value": 1.0
+            },
+            {
+              "pos": 0.9,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        },
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.04,
+              "value": 0.9
+            },
+            {
+              "pos": 0.96,
+              "value": 0.9
+            },
+            {
+              "pos": 1,
+              "value": 0.3
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 3.2,
+        "tint": [
+          0.04,
+          0.32,
+          1.0,
+          1.0
+        ],
+        "erosion_uv_scroll": [
+          -0.9,
+          0.0
+        ],
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.22
+            },
+            {
+              "pos": 0.76,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.15,
+        "edge_color": [
+          0.2,
+          1.0,
+          2.6,
+          1.0
+        ],
+        "edge_width": 0.08,
+        "flow_target": "both",
+        "flow_strength": 0.4,
+        "flow_period": 0.8,
+        "flow_phase_noise": 1.0,
+        "sort_priority": 3
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "tear_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 63,
+      "name": "beam_haze",
+      "type": "fx.beam",
+      "pos": [
+        2640.0,
+        480.0
+      ],
+      "comment": "Heat haze: bends the background around the beam.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "start": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "end": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "points": 64,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "jitter_amplitude": 0.0,
+        "width": 3.2,
+        "uv_mode": "tile",
+        "tile_length": 3.0,
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.05,
+              "value": 1.0
+            },
+            {
+              "pos": 0.95,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "blend": "alpha",
+        "tint": [
+          0.4,
+          0.7,
+          1.0,
+          0.06
+        ],
+        "emissive": 1.0,
+        "refraction": 0.12,
+        "distortion_strength": 0.04,
+        "distortion_uv_scale": [
+          3,
+          1
+        ],
+        "distortion_uv_scroll": [
+          -1.5,
+          0.3
+        ],
+        "sort_priority": 1
+      },
+      "inputs": {
+        "distortion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 64,
+      "name": "beam_arcs",
+      "type": "fx.beam",
+      "pos": [
+        2640.0,
+        640.0
+      ],
+      "comment": "Flickering electric arcs around the beam.",
+      "params": {
+        "start_frame": 42,
+        "duration": 46,
+        "start": [
+          -3.844,
+          3.142,
+          0.0
+        ],
+        "end": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "points": 48,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "strands": 3,
+        "seed": 7,
+        "jitter_amplitude": 0.55,
+        "jitter_frequency": 9,
+        "jitter_mode": "flicker",
+        "flicker_rate": 2,
+        "width": 0.035,
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "emissive": 3.0,
+        "tint": [
+          0.45,
+          0.8,
+          1.0,
+          1.0
+        ],
+        "sort_priority": 5
+      },
+      "inputs": {}
+    },
+    {
+      "id": 65,
+      "name": "spiral_a",
+      "type": "fx.ribbon",
+      "pos": [
+        2860.0,
+        0.0
+      ],
+      "comment": "Spiral ribbon wound around the beam: dashes stream to the target while the helix spins.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "source": "curves",
+        "width": 0.045,
+        "use_point_width": false,
+        "uv_mode": "tile",
+        "tile_length": 2.0,
+        "uv_scroll": [
+          -3.0,
+          0.0
+        ],
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.0,
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 0.9,
+              "value": 0.5
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "spiral_a_grow",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "streak_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 66,
+      "name": "spiral_b",
+      "type": "fx.ribbon",
+      "pos": [
+        2860.0,
+        160.0
+      ],
+      "comment": "Spiral ribbon wound around the beam: dashes stream to the target while the helix spins.",
+      "params": {
+        "start_frame": 40,
+        "duration": 50,
+        "source": "curves",
+        "width": 0.045,
+        "use_point_width": false,
+        "uv_mode": "tile",
+        "tile_length": 2.0,
+        "uv_scroll": [
+          -3.0,
+          0.0
+        ],
+        "blend": "additive",
+        "tint": [
+          0.12,
+          0.55,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.0,
+        "alpha_over_length": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 0.9,
+              "value": 0.5
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.02,
+              "value": 1.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.16,
+              "value": 1.0
+            },
+            {
+              "pos": 0.76,
+              "value": 1.0
+            },
+            {
+              "pos": 0.94,
+              "value": 0.25
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "source": [
+          {
+            "node": "spiral_b_grow",
+            "output": 0
+          }
+        ],
+        "texture": [
+          {
+            "node": "streak_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 67,
+      "name": "beam_head",
+      "type": "fx.sprite",
+      "pos": [
+        2860.0,
+        640.0
+      ],
+      "comment": "Bright head of the beam while it shoots to the target.",
+      "params": {
+        "start_frame": 40,
+        "duration": 5,
+        "position": [
+          {
+            "expr": "-4 + 7.8 * fit($F, 40, 44, 0.03, 1)"
+          },
+          {
+            "expr": "3.2 + -2.9 * fit($F, 40, 44, 0.03, 1)"
+          },
+          0.0
+        ],
+        "size": 1.8,
+        "blend": "additive",
+        "emissive": 2.6,
+        "tint": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.6
+            },
+            {
+              "pos": 0.6,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.7
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.8,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "sort_priority": 6
+      },
+      "inputs": {}
+    },
+    {
+      "id": 68,
+      "name": "impact_flash",
+      "type": "fx.sprite",
+      "pos": [
+        2860.0,
+        320.0
+      ],
+      "comment": "Flash when the beam hits.",
+      "params": {
+        "start_frame": 44,
+        "duration": 8,
+        "position": [
+          3.8,
+          0.9,
+          0.0
+        ],
+        "size": 3.2,
+        "blend": "additive",
+        "emissive": 1.6,
+        "tint": [
+          0.8,
+          0.9,
+          1.0,
+          1.0
+        ],
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.4
+            },
+            {
+              "pos": 1,
+              "value": 1.3
+            }
+          ]
+        },
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "sort_priority": 6
+      },
+      "inputs": {}
+    },
+    {
+      "id": 69,
+      "name": "impact_splash",
+      "type": "fx.sprite",
+      "pos": [
+        2860.0,
+        480.0
+      ],
+      "comment": "Swirling splash of energy where the beam hits.",
+      "params": {
+        "start_frame": 44,
+        "duration": 46,
+        "position": [
+          3.8,
+          0.6,
+          0.0
+        ],
+        "size": 2.8,
+        "blend": "additive",
+        "emissive": 1.8,
+        "tint": [
+          0.55,
+          0.85,
+          1.0,
+          1.0
+        ],
+        "rotation_speed": -120,
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.08,
+              "value": 1.3
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 0.7391,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "flow_strength": 0.35,
+        "flow_period": 0.6,
+        "sort_priority": 5
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ],
+        "flowmap": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 70,
+      "name": "ground_shock_1",
+      "type": "fx.mesh",
+      "pos": [
+        3080.0,
+        0.0
+      ],
+      "comment": "Ground shock wave 1 racing out from the impact.",
+      "params": {
+        "start_frame": 44,
+        "duration": 22,
+        "translate": [
+          3.8,
+          0.04,
+          0.0
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 0.4,
+              "value": 4.5
+            },
+            {
+              "pos": 1,
+              "value": 6.0
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          1.0,
+          0.45,
+          0.15,
+          1.0
+        ],
+        "emissive": 1.0,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.8
+            },
+            {
+              "pos": 1,
+              "value": 0.2
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.2
+            },
+            {
+              "pos": 0.5,
+              "value": 0.45
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.2,
+        "edge_color": [
+          5.0,
+          2.0,
+          0.6,
+          1.0
+        ],
+        "edge_width": 0.14,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.1,
+          0.0
+        ],
+        "depth_fade": 0.1,
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 71,
+      "name": "ground_shock_2",
+      "type": "fx.mesh",
+      "pos": [
+        3080.0,
+        160.0
+      ],
+      "comment": "Ground shock wave 2 racing out from the impact.",
+      "params": {
+        "start_frame": 52,
+        "duration": 24,
+        "translate": [
+          3.8,
+          0.04,
+          0.0
+        ],
+        "scale_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.5
+            },
+            {
+              "pos": 0.4,
+              "value": 5.625
+            },
+            {
+              "pos": 1,
+              "value": 7.5
+            }
+          ]
+        },
+        "blend": "additive",
+        "tint": [
+          0.15,
+          0.5,
+          1.0,
+          1.0
+        ],
+        "emissive": 1.0,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.8
+            },
+            {
+              "pos": 1,
+              "value": 0.2
+            }
+          ]
+        },
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.2
+            },
+            {
+              "pos": 0.5,
+              "value": 0.45
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.2,
+        "edge_color": [
+          0.8,
+          2.0,
+          5.0,
+          1.0
+        ],
+        "edge_width": 0.14,
+        "erosion_uv_scale": [
+          2,
+          1
+        ],
+        "erosion_uv_scroll": [
+          0.1,
+          0.0
+        ],
+        "depth_fade": 0.1,
+        "sort_priority": 2
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "thin_ring",
+            "output": 0
+          }
+        ],
+        "erosion": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 72,
+      "name": "blast_volume",
+      "type": "fx.volume",
+      "pos": [
+        3080.0,
+        320.0
+      ],
+      "comment": "The blast as a real volume layer (ray-marched, lit by the impact light, held out by the ground). Export ue_output both: an OpenVDB sequence + Heterogeneous Volume material, and an 8 x 8 flipbook sprite fallback.",
+      "params": {
+        "start_frame": 43,
+        "duration": 67,
+        "density_scale": 9.0,
+        "shadow_density": 0.8,
+        "steps": 80,
+        "shadow_steps": 20,
+        "albedo": [
+          0.32,
+          0.3,
+          0.3,
+          1.0
+        ],
+        "ambient_scale": 0.8,
+        "ambient_mode": "sky_ground",
+        "ground_color": [
+          0.08,
+          0.06,
+          0.05,
+          1.0
+        ],
+        "emission_ramp": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.2,
+              "value": [
+                0,
+                0,
+                0,
+                1
+              ]
+            },
+            {
+              "pos": 0.35,
+              "value": [
+                0.5,
+                0.05,
+                0.0,
+                1
+              ]
+            },
+            {
+              "pos": 0.55,
+              "value": [
+                1.6,
+                0.3,
+                0.02,
+                1
+              ]
+            },
+            {
+              "pos": 0.75,
+              "value": [
+                3.2,
+                1.0,
+                0.15,
+                1
+              ]
+            },
+            {
+              "pos": 1.0,
+              "value": [
+                6.0,
+                3.6,
+                1.6,
+                1
+              ]
+            }
+          ]
+        },
+        "emission_scale": 0.16,
+        "flame_color": [
+          1.0,
+          0.38,
+          0.07,
+          1.0
+        ],
+        "flame_intensity": 2.4,
+        "fire_light": 0.8,
+        "fire_light_radius": 0.4,
+        "multi_scatter": 0.4,
+        "anisotropy": 0.25,
+        "jitter": true,
+        "detail_amount": 0.2,
+        "detail_scale": 0.15,
+        "alpha_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.0
+            },
+            {
+              "pos": 0.88,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 0.45
+            }
+          ]
+        },
+        "ue_output": "both",
+        "flipbook_columns": 8,
+        "flipbook_rows": 8,
+        "flipbook_cell": 128
+      },
+      "inputs": {
+        "density": [
+          {
+            "node": "blast_sim",
+            "output": "density"
+          }
+        ],
+        "temperature": [
+          {
+            "node": "blast_sim",
+            "output": "temperature"
+          }
+        ],
+        "flame": [
+          {
+            "node": "blast_sim",
+            "output": "flame"
+          }
+        ]
+      }
+    },
+    {
+      "id": 73,
+      "name": "impact_sparks",
+      "type": "fx.particles",
+      "pos": [
+        3080.0,
+        480.0
+      ],
+      "comment": "Velocity-stretched sparks.",
+      "params": {
+        "facing": "velocity",
+        "stretch": 0.035,
+        "size_scale": 1.0,
+        "blend": "additive",
+        "emissive": 4.0,
+        "particle_color": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": [
+                1.0,
+                0.92,
+                0.7,
+                1
+              ]
+            },
+            {
+              "pos": 0.5,
+              "value": [
+                1.0,
+                0.55,
+                0.18,
+                1
+              ]
+            },
+            {
+              "pos": 1,
+              "value": [
+                0.8,
+                0.18,
+                0.05,
+                1
+              ]
+            }
+          ]
+        },
+        "size_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 1,
+              "value": 0.5
+            }
+          ]
+        },
+        "sort_priority": 4
+      },
+      "inputs": {
+        "points": [
+          {
+            "node": "spark_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 74,
+      "name": "impact_light",
+      "type": "fx.light",
+      "pos": [
+        3080.0,
+        640.0
+      ],
+      "comment": "Orange light of the burning impact (flickers while the beam hits, then cools).",
+      "params": {
+        "start_frame": 44,
+        "duration": 66,
+        "position": [
+          3.4,
+          1.0,
+          0.6
+        ],
+        "color": [
+          1.0,
+          0.62,
+          0.32,
+          1.0
+        ],
+        "intensity": 12,
+        "intensity_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1.6
+            },
+            {
+              "pos": 0.06,
+              "value": 1.0
+            },
+            {
+              "pos": 0.12,
+              "value": 1.2
+            },
+            {
+              "pos": 0.2,
+              "value": 0.9
+            },
+            {
+              "pos": 0.28,
+              "value": 1.1
+            },
+            {
+              "pos": 0.5152,
+              "value": 1.0
+            },
+            {
+              "pos": 0.62,
+              "value": 0.35
+            },
+            {
+              "pos": 1,
+              "value": 0.0
+            }
+          ]
+        },
+        "radius": 8
+      },
+      "inputs": {}
+    },
+    {
+      "id": 75,
+      "name": "scorch_decal",
+      "type": "fx.decal",
+      "pos": [
+        3300.0,
+        0.0
+      ],
+      "comment": "Scorch mark burnt into the ground, embers cooling.",
+      "params": {
+        "start_frame": 45,
+        "duration": 65,
+        "position": [
+          3.8,
+          0.0,
+          0.0
+        ],
+        "size": 7.0,
+        "rotation": 20,
+        "projection_depth": 1.5,
+        "fade_in": 3,
+        "fade_out": 1,
+        "glow": 6,
+        "glow_color": [
+          1.0,
+          0.3,
+          0.06,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.5,
+              "value": 0.7
+            },
+            {
+              "pos": 0.8,
+              "value": 0.15
+            },
+            {
+              "pos": 1,
+              "value": 0.05
+            }
+          ]
+        },
+        "sort_priority": 0
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 76,
+      "name": "crack_decal",
+      "type": "fx.decal",
+      "pos": [
+        3300.0,
+        160.0
+      ],
+      "comment": "Glowing cracks spreading out from the impact.",
+      "params": {
+        "start_frame": 45,
+        "duration": 65,
+        "position": [
+          3.8,
+          0.0,
+          0.0
+        ],
+        "size": 5.5,
+        "rotation": -15,
+        "projection_depth": 1.5,
+        "fade_in": 0,
+        "fade_out": 1,
+        "normal_strength": 1.5,
+        "roughness": 0.85,
+        "glow": 5.0,
+        "glow_color": [
+          1.0,
+          0.25,
+          0.04,
+          1.0
+        ],
+        "glow_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 1
+            },
+            {
+              "pos": 0.5,
+              "value": 0.8
+            },
+            {
+              "pos": 0.85,
+              "value": 0.12
+            },
+            {
+              "pos": 1,
+              "value": 0.05
+            }
+          ]
+        },
+        "erosion_mode": "grow",
+        "erosion_over_life": {
+          "interp": "linear",
+          "keys": [
+            {
+              "pos": 0,
+              "value": 0.0
+            },
+            {
+              "pos": 0.2,
+              "value": 1.0
+            },
+            {
+              "pos": 1,
+              "value": 1.0
+            }
+          ]
+        },
+        "erosion_softness": 0.03,
+        "edge_color": [
+          5.0,
+          2.2,
+          0.5,
+          1.0
+        ],
+        "edge_width": 0.05,
+        "sort_priority": 1
+      },
+      "inputs": {
+        "texture": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ],
+        "normal": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ],
+        "emissive": [
+          {
+            "node": "crack_glow",
+            "output": "image"
+          }
+        ],
+        "erosion": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 77,
+      "name": "env",
+      "type": "fx.scene",
+      "pos": [
+        3300.0,
+        320.0
+      ],
+      "comment": "Dusk stage: ground, low sun, bloom and ACES; the camera frames the muzzle (near), the beam and the impact (far).",
+      "params": {
+        "background": [
+          0.012,
+          0.014,
+          0.025,
+          1
+        ],
+        "background_top": [
+          0.04,
+          0.05,
+          0.09,
+          1
+        ],
+        "ambient": [
+          0.09,
+          0.1,
+          0.14,
+          1
+        ],
+        "sun_intensity": 0.25,
+        "sun_direction": [
+          -0.3,
+          -0.75,
+          -0.55
+        ],
+        "ground_color": [
+          0.12,
+          0.12,
+          0.13,
+          1
+        ],
+        "ground_size": 80,
+        "bloom_intensity": 0.45,
+        "bloom_threshold": 1.0,
+        "bloom_radius": 0.03,
+        "tonemap": "aces",
+        "camera_target": [
+          -0.3,
+          2.3,
+          0.0
+        ],
+        "camera_yaw": -25,
+        "camera_pitch": 5,
+        "camera_distance": 18.5,
+        "camera_fov": 45
+      },
+      "inputs": {}
+    },
+    {
+      "id": 78,
+      "name": "wave_cannon_fx",
+      "type": "fx.merge",
+      "pos": [
+        3520.0,
+        320.0
+      ],
+      "comment": "The complete effect (display node).",
+      "params": {},
+      "inputs": {
+        "scenes": [
+          {
+            "node": "env",
+            "output": 0
+          },
+          {
+            "node": "barrel",
+            "output": 0
+          },
+          {
+            "node": "tower",
+            "output": 0
+          },
+          {
+            "node": "barrel_coils",
+            "output": 0
+          },
+          {
+            "node": "scorch_decal",
+            "output": 0
+          },
+          {
+            "node": "crack_decal",
+            "output": 0
+          },
+          {
+            "node": "blast_volume",
+            "output": 0
+          },
+          {
+            "node": "beam_haze",
+            "output": 0
+          },
+          {
+            "node": "muzzle_haze",
+            "output": 0
+          },
+          {
+            "node": "charge_ring_1",
+            "output": 0
+          },
+          {
+            "node": "charge_ring_2",
+            "output": 0
+          },
+          {
+            "node": "charge_ring_3",
+            "output": 0
+          },
+          {
+            "node": "charge_vortex",
+            "output": 0
+          },
+          {
+            "node": "muzzle_shock_1",
+            "output": 0
+          },
+          {
+            "node": "muzzle_shock_2",
+            "output": 0
+          },
+          {
+            "node": "ground_shock_1",
+            "output": 0
+          },
+          {
+            "node": "ground_shock_2",
+            "output": 0
+          },
+          {
+            "node": "beam_body",
+            "output": 0
+          },
+          {
+            "node": "beam_plasma",
+            "output": 0
+          },
+          {
+            "node": "spiral_a",
+            "output": 0
+          },
+          {
+            "node": "spiral_b",
+            "output": 0
+          },
+          {
+            "node": "beam_core",
+            "output": 0
+          },
+          {
+            "node": "beam_arcs",
+            "output": 0
+          },
+          {
+            "node": "charge_motes",
+            "output": 0
+          },
+          {
+            "node": "charge_orb",
+            "output": 0
+          },
+          {
+            "node": "charge_core",
+            "output": 0
+          },
+          {
+            "node": "muzzle_glow",
+            "output": 0
+          },
+          {
+            "node": "fire_flash",
+            "output": 0
+          },
+          {
+            "node": "impact_splash",
+            "output": 0
+          },
+          {
+            "node": "impact_sparks",
+            "output": 0
+          },
+          {
+            "node": "beam_head",
+            "output": 0
+          },
+          {
+            "node": "impact_flash",
+            "output": 0
+          },
+          {
+            "node": "charge_light",
+            "output": 0
+          },
+          {
+            "node": "impact_light",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 79,
+      "name": "jet_flow_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        0.0
+      ],
+      "comment": "T_WaveCannonJetFlow: linear BC7 flow map, wrap.",
+      "params": {
+        "name": "WaveCannonJetFlow",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "bc7",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "flow"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "jet_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 80,
+      "name": "swirl_flow_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        160.0
+      ],
+      "comment": "T_WaveCannonSwirlFlow.",
+      "params": {
+        "name": "WaveCannonSwirlFlow",
+        "format": "png8",
+        "channels": "rgb",
+        "srgb": false,
+        "compression": "bc7",
+        "address": "wrap",
+        "mipmaps": true,
+        "role": "flow"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "swirl_flow",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 81,
+      "name": "plasma_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        320.0
+      ],
+      "comment": "Beam texture (tiles along u).",
+      "params": {
+        "name": "WaveCannonPlasma",
+        "srgb": false,
+        "channels": "rgb",
+        "address": "wrap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "plasma_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 82,
+      "name": "orb_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        480.0
+      ],
+      "comment": "Orb / splash texture.",
+      "params": {
+        "name": "WaveCannonOrb",
+        "srgb": false,
+        "channels": "rgb",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "orb_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 83,
+      "name": "tear_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        640.0
+      ],
+      "comment": "Erosion mask of the beam body.",
+      "params": {
+        "name": "WaveCannonTear",
+        "srgb": false,
+        "channels": "grey",
+        "compression": "grayscale",
+        "address": "wrap",
+        "role": "mask"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "tear_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 84,
+      "name": "noise_out",
+      "type": "out.texture",
+      "pos": [
+        3740.0,
+        800.0
+      ],
+      "comment": "Ring erosion / heat-haze distortion noise.",
+      "params": {
+        "name": "WaveCannonNoise",
+        "role": "mask",
+        "srgb": false,
+        "channels": "rgb"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "ring_noise",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 85,
+      "name": "streak_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        0.0
+      ],
+      "comment": "Dashes of the spiral ribbons.",
+      "params": {
+        "name": "WaveCannonStreak",
+        "srgb": false,
+        "channels": "rgb",
+        "address": "wrap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "streak_tex",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 86,
+      "name": "scorch_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        160.0
+      ],
+      "comment": "Scorch decal.",
+      "params": {
+        "name": "WaveCannonScorch",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 87,
+      "name": "embers_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        320.0
+      ],
+      "comment": "Scorch ember glow.",
+      "params": {
+        "name": "WaveCannonEmbers",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "scorch_embers",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 88,
+      "name": "crack_color_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        480.0
+      ],
+      "comment": "Crack decal colour.",
+      "params": {
+        "name": "WaveCannonCracks",
+        "address": "clamp"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_rgba",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 89,
+      "name": "crack_nrm_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        640.0
+      ],
+      "comment": "Crack normal map.",
+      "params": {
+        "name": "WaveCannonCracksN",
+        "address": "clamp",
+        "role": "normal",
+        "srgb": false,
+        "compression": "normalmap"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_nrm",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 90,
+      "name": "crack_growth_out",
+      "type": "out.texture",
+      "pos": [
+        3960.0,
+        800.0
+      ],
+      "comment": "Crack growth (erosion grow).",
+      "params": {
+        "name": "WaveCannonCracksGrowth",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_growth",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 91,
+      "name": "crack_glow_out",
+      "type": "out.texture",
+      "pos": [
+        4180.0,
+        0.0
+      ],
+      "comment": "Crack glow.",
+      "params": {
+        "name": "WaveCannonCracksGlow",
+        "address": "clamp",
+        "role": "mask",
+        "srgb": false,
+        "channels": "grey"
+      },
+      "inputs": {
+        "image": [
+          {
+            "node": "crack_glow",
+            "output": "image"
+          }
+        ]
+      }
+    },
+    {
+      "id": 92,
+      "name": "ring_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        4180.0,
+        160.0
+      ],
+      "comment": "Ring mesh (charge rings and shock waves).",
+      "params": {
+        "name": "WaveCannonRing"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "ring_disk",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 93,
+      "name": "haze_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        4180.0,
+        320.0
+      ],
+      "comment": "Shock bubble mesh.",
+      "params": {
+        "name": "WaveCannonHaze"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "haze_sphere",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 94,
+      "name": "barrel_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        4180.0,
+        480.0
+      ],
+      "comment": "Barrel mesh (placed).",
+      "params": {
+        "name": "WaveCannonBarrel"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "barrel_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 95,
+      "name": "tower_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        4180.0,
+        640.0
+      ],
+      "comment": "Pylon mesh.",
+      "params": {
+        "name": "WaveCannonTower"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "tower_geo",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 96,
+      "name": "charge_out",
+      "type": "out.pointcache",
+      "pos": [
+        4180.0,
+        800.0
+      ],
+      "comment": "Point cache of the gathering particles.",
+      "params": {
+        "name": "WaveCannonCharge"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "charge_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 97,
+      "name": "sparks_out",
+      "type": "out.pointcache",
+      "pos": [
+        4400.0,
+        0.0
+      ],
+      "comment": "Point cache of the impact sparks.",
+      "params": {
+        "name": "WaveCannonSparks"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "spark_sim",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 98,
+      "name": "wave_cannon_effect",
+      "type": "out.effect",
+      "pos": [
+        3520.0,
+        480.0
+      ],
+      "comment": "FX_WaveCannon.json: Niagara assembly steps, particle and standalone materials (flow maps included), the volume layer (VDB + Heterogeneous Volume, flipbook fallback) and the decals.",
+      "params": {
+        "name": "WaveCannon",
+        "material_target": "both"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "wave_cannon_fx",
+            "output": 0
+          }
+        ]
+      }
+    }
+  ]
+}

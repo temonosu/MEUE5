@@ -10,7 +10,7 @@ Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的�
 - **CLI**（`vfxtool-cli`）でスクリプトや CI から同じ操作をする。
 - **MCP サーバー**で AI エージェント（Claude Code、Cursor など）が同じ操作をする。GUI を開いたまま、エージェントの操作を見られる。
 
-炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->192<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->39<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
+炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->192<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
 
 ## 目次
 
@@ -172,10 +172,10 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 ## レシピ一覧
 
 <details>
-<summary><!-- gen:recipe_count -->39<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
+<summary><!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
 
 <!-- gen:recipes:begin -->
-`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（39 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
+`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（40 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
 
 | name | タイトル | カテゴリ | 内容 |
 |---|---|---|---|
@@ -218,6 +218,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | `torch_flame_flipbook` | Torch Flame Flipbook | Flipbook | Looping torch / candle-like flame with a combustion model: fuel from a small nozzle (torch_sim source) burns above ignition_temperature, the heat lifts a narrow flame that radiative cooling and shredding tear into flickering tongues. |
 | `tornado_mesh` | Tornado Mesh | Mesh | Two nested, twisted and leaning funnel meshes (geo.tube -> taper -> twist -> bend) whose UVs run around the funnel (U) and from top to ground (V), with vertex colour and Alpha fading the rim and the ground contact, plus a tileable RGBA streak texture (RGB shading, A opacity). |
 | `vector_field_swirl` | Swirl Vector Field | Vector Field | A 32^3 Niagara vector field (FIELD_SIZE metres, sitting on the ground) made of a vortex with suction and updraft plus divergence-free curl-noise turbulence, exported as VF_SwirlField.fga; the display node shows streamlines seeded near the ground and coloured by speed. |
+| `wave_cannon_complete` | Wave Cannon (complete effect) | Effect | A big charged energy cannon shot as a finished effect, previewed with bloom and ACES. |
 <!-- gen:recipes:end -->
 
 </details>
