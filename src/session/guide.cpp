@@ -238,7 +238,7 @@ embers), `img.cracks` (mask, height -> `img.normalmap`, growth for `erosion_mode
 the fx.scene ground and opaque `fx.mesh`, like UE. `out.effect` writes each decal's placement (`decal{}`: Unreal
 location / rotator / Decal Size / Sort Order) and a curves texture; the import script builds
 `M_FX_<effect>_<layer>` with Material Domain Deferred Decal and prints how to place it with a Decal Actor or a
-Niagara Decal Renderer (it spawns no actors). Recipe: `ground_impact_decals`.
+Niagara Decal Renderer (it puts none in the level). Recipe: `ground_impact_decals`.
 )MD"},
     {"Volumes in the effect (smoke, steam, fire jets)", R"MD(`fx.volume` puts a simulated volume into the composed effect: connect
 `sim.smoke3d` density (and temperature / flame for emission) and place it with `translate` / `rotate` / `scale` /
@@ -251,6 +251,34 @@ Heterogeneous Volumes > "Composite with Translucency" in UE. Export (`out.effect
 OpenVDB sequence VDB_FX_<effect>_<layer> with a Volume material M_VDB_FX_... and the Heterogeneous Volume placement
 steps (VDB import needs a Windows / Linux editor), `"flipbook"` renders the volume into a sprite flipbook layer
 `<layer>_Flipbook`, `"both"` writes both (use one of them in UE). Recipe: `smoke_jet_volume`.
+)MD"},
+    {"Timing: markers and the Unreal Level Sequence", R"MD(Name the moments gameplay has to meet (fire, hit, gone) with
+`fx.marker {frame: 45, name: "impact"}`, one node per moment, chained or joined with `fx.merge`. Markers travel with
+the scene: `fx.timeshift` moves them with the effect, `inspect_node` lists them (`markers`) and the timeline shows them.
+`out.effect {timeline: "sequence"}` (default) writes `FX_<name>_Timeline.json` (layer spans, reduced keys, markers,
+camera, lights), `.csv` and `.svg` (a chart to look at or paste into a task), and the import script builds the Level
+Sequence `LS_<name>`: scrub it in Sequencer and every frame number is the tool's, seen through the same camera. It needs
+a particle-free material per layer: set `material_target: "standalone"` or `"both"`, otherwise only decals, lights,
+the camera and the marks appear. Particle layers are not in it (they need Niagara): with an assembled `NS_<name>` in the
+import folder the sequence plays that instead. `import_result.json` lists what is missing (`sequence_skipped`) and what
+is approximated (`sequence_notes`). A re-import rebuilds `LS_<name>` in place, so add your own tracks to a duplicate.
+In gameplay: Play To a marked frame by its name, or read seconds from the curve table `CT_<name>_Markers`.
+All times are output time, with hit stops and time shifts already in them: add no slow-motion track.
+)MD"},
+    {"Impact (hit stop, camera shake, impact frames)", R"MD(`fx.impact` gives a hit its weight. Put it after `fx.scene`, before
+`out.effect` / `img.renderscene`, and set three things: `frame` (the impact), `center` (world position of the hit) and
+`strength` (0.5 = light hit, 2 = finishing blow). The defaults already hold the effect for 4 frames while the camera
+shakes, punch the field of view in, show two inverted two-tone impact frames, then a flash, radial blur, colour fringes
+and speed lines. The hold makes the timeline `stop_frames` longer: extend the project's end frame by as much. Switch
+parts off with `shake`, `impact_frames`, `flash`, ...; for speed lines over a bright picture set a dark `lines_color`.
+One `fx.impact` per hit: chain them, and count the second `frame` after the first one's hold. Look at single frames
+(impact, +1, +2, +5, +12) with `render_preview` (post on): the effects are part of the preview, not of baked layers.
+A warning says when impact frames and flashes exceed 3 full-screen flashes per second (photosensitivity): on the
+`fx.impact`, on the `fx.merge`, loop or `fx.timeshift` that brings hits close together, and on `out.effect` for the whole
+exported range. `fx.timeshift` hold / clip plays only the hits inside its range; loop repeats them. Export (`out.effect`):
+the import script builds PP_<effect> (post-process material), CS_<effect> (camera shake) and MPC_<effect> (parameters),
+keys the hit in the Level Sequence LS_<effect>, and logs the gameplay steps (Post Process Volume, ImpactTime, Start
+Camera Shake, Custom Time Dilation).
 )MD"},
     {"Quality", R"MD(Fire and explosions: `sim.smoke3d {combustion: true}` with `source_fuel`, `burn_rate`, `heat_output`,
 `soot_output`, `advection: "maccormack"`; add small-scale detail with `vol.upres`. Rendering:
@@ -370,7 +398,7 @@ directory together with `export_manifest.json` and `import_to_unreal.py`.
 | `out.vectorfield` | VF_<name>.fga | Vector Field (Niagara "Sample Vector Field") |
 | `out.pointcache` | PC_<name>.hbjson | Houdini Niagara point cache |
 | `out.vdb` | VDB_<name>/VDB_<name>_0000.vdb ... (OpenVDB, half + zip) | Sparse Volume Texture (animated) + Volume material M_VDB_<name> for a Heterogeneous Volume actor |
-| `out.effect` | FX_<name>.json | One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log; `material_target` standalone / both adds M_FX_<effect>_<layer>_Standalone + T_FX_<effect>_<layer>_Curves.exr; ribbon / beam layers get Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara Ribbons (a soft band across the ribbon when untextured); decal layers get Deferred Decal materials, a curves texture and their placement (no actors are spawned); fx.volume layers get a VDB sequence + M_VDB_FX_* Volume material + Heterogeneous Volume steps and / or a `<layer>_Flipbook` sprite layer (`ue_output`) |
+| `out.effect` | FX_<name>.json, FX_<name>_Timeline.json / .csv / .svg (`timeline`) | Level Sequence LS_<name> (`timeline: "sequence"`). One material M_FX_<effect>_<layer> per fx layer + Niagara assembly steps in the log; `material_target` standalone / both adds M_FX_<effect>_<layer>_Standalone + T_FX_<effect>_<layer>_Curves.exr; ribbon / beam layers get Ribbon Renderer / Dynamic Beam steps and materials with Used with Niagara Ribbons (a soft band across the ribbon when untextured); decal layers get Deferred Decal materials, a curves texture and their placement (no actors are spawned); fx.volume layers get a VDB sequence + M_VDB_FX_* Volume material + Heterogeneous Volume steps and / or a `<layer>_Flipbook` sprite layer (`ue_output`) |
 
 Texture settings that matter:
 - `srgb: true` only for colour; masks, flow maps, normal maps and other data use `srgb: false`.

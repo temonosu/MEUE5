@@ -88,7 +88,7 @@ Placement placementOf(const Mat4& M) {
 struct Sample {
     double f = 0;
     int si = 0, fi = 0;
-    float life = 0, densityMul = 1, emissiveMul = 1;
+    float life = 0, age = 0, densityMul = 1, emissiveMul = 1;
     Vec3 albedo{1, 1, 1};
     double inputFrame = 0;
     Mat4 M;
@@ -175,6 +175,7 @@ void VolumeLayerExporter::sample(const std::string& key, const SceneItem& it, do
     s.si = si;
     s.fi = fi;
     s.life = it.life;
+    s.age = it.age;
     s.densityMul = v.densityMul;
     s.emissiveMul = v.emissiveMul;
     s.albedo = v.shading.albedo;
@@ -698,11 +699,14 @@ std::vector<FlipbookSample> VolumeLayerExporter::finish(const Scene* firstScene)
             FlipbookSample fs;
             fs.layer = L.flipLayer;
             fs.frame = s.fi;
+            fs.f = s.f;
+            fs.si = s.si;
             SceneItem& it = fs.item;
             it.name = L.flipLayer;
             it.layerType = "sprite";
             it.kind = SceneItemKind::Sprites;
             it.life = s.life;
+            it.age = s.age;
             it.facing = SpriteFacing::Camera;
             it.sortPriority = L.first.sortPriority;
             auto g = std::make_shared<Geometry>();

@@ -18,6 +18,8 @@ struct FlipbookSample {
     std::string layer; // "<volume layer>_Flipbook"
     SceneItem item;
     int frame = 0;
+    double f = 0; // the sampled frame and its number in out.effect's loop
+    int si = 0;
 };
 
 class VolumeLayerExporter {

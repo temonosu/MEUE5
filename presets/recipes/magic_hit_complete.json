@@ -1029,7 +1029,8 @@
       ],
       "comment": "FX_MagicHit.json + materials.",
       "params": {
-        "name": "MagicHit"
+        "name": "MagicHit",
+        "material_target": "both"
       },
       "inputs": {
         "scene": [

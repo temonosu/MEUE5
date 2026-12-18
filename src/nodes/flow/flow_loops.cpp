@@ -1,7 +1,9 @@
 // flow.repeat (repeat with feedback) and flow.foreach (per piece / per point / per number).
 // Spec: docs/spec/16-subnets-assets-loops.md §2, §5
 #include "core/graph.h"
+#include "core/impact.h"
 #include "core/node.h"
+#include "core/timeline.h"
 #include "nodes/base/geo_accumulator.h"
 
 #include <algorithm>
@@ -437,6 +439,8 @@ struct Gather {
             }
             scene->items.insert(scene->items.end(), in->items.begin(), in->items.end());
             scene->lights.insert(scene->lights.end(), in->lights.begin(), in->lights.end());
+            addImpactEvents(scene->impact.events, in->impact.events); // docs/spec/29-impact.md §3.3, evaluated in finish()
+            appendMarkers(scene->markers, in->markers); // docs/spec/28-timeline.md REQ-TL-002
             if (!scene->hasEnvironment && in->hasEnvironment) {
                 scene->environment = in->environment;
                 scene->post = in->post;
@@ -464,6 +468,10 @@ struct Gather {
         }
         if (type == DataType::Image) return image;
         if (type == DataType::Volume) return volume;
+        if (count > 1 && !scene->impact.events.empty()) {
+            scene->impact = evaluateImpactEvents(scene->impact.events, ctx.fps());
+            if (const std::string w = impactFlashWarning(impactFlashesPerSecond(scene->impact.events, ctx.fps())); !w.empty()) ctx.warn(w);
+        }
         return scene;
     }
 };

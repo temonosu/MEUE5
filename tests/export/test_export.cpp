@@ -741,6 +741,92 @@ class SystemLibrary:
     def get_engine_version(): return "5.9.0-fake"
 )PY";
 
+// A Dynamic Parameter's outputs are named Param1..Param4 from UE 5.9 on; up to 5.8 they have no name and are found
+// by their channel. The plan says Param1 and the script falls back to the channel, for that node class only.
+TEST_CASE("REQ-FX-032: the import script links a Dynamic Parameter on UE 5.8 and on 5.9") {
+    if (!havePython()) {
+        MESSAGE("python3 not found: skipping the import script run");
+        return;
+    }
+    const std::string dir = freshDir("dynparam_link");
+    ProjectSettings s;
+    s.name = "Dyn";
+    s.ueContentPath = "/Game/VFX/Test";
+    writeExportPackage(dir, s, {});
+    const auto node = [](const char* id, const char* cls) { return json{{"id", id}, {"class", cls}, {"props", json::object()}}; };
+    const auto link = [](const char* from, const char* out, const char* to, const char* in) {
+        return json{{"from", from}, {"out", out}, {"to", to}, {"in", in}};
+    };
+    const json plan = {{"name", "M_Dyn"},
+                       {"blend_mode", "BLEND_ADDITIVE"},
+                       {"shading_model", "MSM_UNLIT"},
+                       {"nodes", json::array({node("n1", "MaterialExpressionDynamicParameter"), node("n2", "MaterialExpressionAdd"),
+                                              node("n3", "MaterialExpressionConstant")})},
+                       {"links", json::array({link("n1", "Param1", "n2", "A"), link("n3", "Param1", "n2", "B")})},
+                       {"outputs", json::array()}};
+    std::ofstream(at(dir, "plan.json")) << plan.dump();
+    std::ofstream(at(dir, "driver.py")) << R"PY(
+import sys, types, json
+unreal = types.ModuleType("unreal")
+class Meta(type):
+    def __getattr__(cls, n):
+        if n.startswith("__"): raise AttributeError(n)
+        return cls.__name__ + "." + n
+def module_getattr(n):
+    if n.startswith("__"): raise AttributeError(n)
+    return Meta(n, (), {})
+unreal.__getattr__ = module_getattr
+class Obj:
+    def __init__(self, cls=None): self.props = {}; self.cls = cls
+    def set_editor_property(self, k, v): self.props[k] = v
+    def get_name(self): return "obj"
+mat, tried = Obj(), []
+NAMES = {"names": {"Param1", "Param2", "Param3", "Param4"}, "channels": {"R", "G", "B", "A"}}[sys.argv[3]]
+class Lib:
+    @staticmethod
+    def delete_all_material_expressions(m): pass
+    @staticmethod
+    def create_material_expression(m, cls, x, y): return Obj(cls)
+    @staticmethod
+    def connect_material_expressions(a, ao, b, bi):
+        tried.append(a.cls.__name__ + "." + ao)
+        return ao in NAMES if a.cls.__name__ == "MaterialExpressionDynamicParameter" else ao == ""
+    @staticmethod
+    def connect_material_property(a, ao, p): return True
+    @staticmethod
+    def layout_material_expressions(m): pass
+    @staticmethod
+    def recompile_material(m): pass
+class Tools:
+    def create_asset(self, name, dest, cls, factory): return mat
+unreal.MaterialEditingLibrary = Lib
+unreal.MaterialFactoryNew = lambda: None
+unreal.Material = object
+unreal.AssetToolsHelpers = types.SimpleNamespace(get_asset_tools=lambda: Tools())
+unreal.EditorAssetLibrary = types.SimpleNamespace(does_asset_exist=lambda p: False, save_loaded_asset=lambda o, f: True)
+unreal.log = unreal.log_warning = unreal.log_error = lambda m: None
+sys.modules["unreal"] = unreal
+g = {"__name__": "vfx_import", "__file__": sys.argv[1]}
+exec(compile(open(sys.argv[1]).read(), sys.argv[1], "exec"), g)
+m, problems = g["create_effect_material"](json.load(open(sys.argv[2])), "/Game/Test", {})
+print(json.dumps({"problems": problems, "tried": tried}))
+)PY";
+    for (const char* engine : {"names", "channels"}) { // UE 5.9, UE 5.8
+        CAPTURE(engine);
+        const std::string out = at(dir, std::string("out_") + engine + ".json");
+        REQUIRE(std::system(("python3 -I \"" + at(dir, "driver.py") + "\" \"" + at(dir, "import_to_unreal.py") + "\" \"" + at(dir, "plan.json") + "\" " +
+                             engine + " > \"" + out + "\"")
+                                .c_str()) == 0);
+        const json r = json::parse(readText(out));
+        // The Dynamic Parameter is linked either way; another node's unknown output stays a reported problem.
+        CHECK_MESSAGE(r["problems"] == json::array({"link n3.Param1 -> n2.B refused"}), r.dump());
+        const json dyn = std::string(engine) == "names" ? json::array({"MaterialExpressionDynamicParameter.Param1", "MaterialExpressionConstant.Param1"})
+                                                        : json::array({"MaterialExpressionDynamicParameter.Param1", "MaterialExpressionDynamicParameter.R",
+                                                                       "MaterialExpressionConstant.Param1"});
+        CHECK_MESSAGE(r["tried"] == dyn, r.dump());
+    }
+}
+
 TEST_CASE("REQ-EXPORT-007: the import script writes import_result.json and makes one material per colour flipbook") {
     if (!havePython()) {
         MESSAGE("python3 not found: skipping the import script run");

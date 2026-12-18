@@ -20,6 +20,7 @@ void cookSprite(CookContext& ctx) {
     item.layerType = "sprite";
     item.kind = SceneItemKind::Sprites;
     item.life = lt.t;
+    item.age = lt.age;
     SceneMaterial& m = item.material;
     m.blend = fx::blendFromMenu(ctx);
     m.lit = ctx.b("lit");

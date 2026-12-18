@@ -2,6 +2,7 @@
 // (REQ-EXPORT-006/007); UE editor Python API: docs/research/ue5-formats.md §6-7.
 #include "core/image_io.h"
 #include "export/export.h"
+#include "export/impact_ue.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -98,8 +99,33 @@ def asset_tools():
     return ASSET_TOOLS
 
 
-def import_file(filename, dest, name=None, factory=None, options=None):
-    """Import one file with an automated AssetImportTask and return the imported objects."""
+class ExistingAssetError(RuntimeError):
+    """Something else already has the name an asset of this export needs."""
+
+
+def existing_asset(path, *classes):
+    """The asset at `path`, or None when there is none. It must be one of `classes`: creating or importing over an
+    asset of another class deletes it (textures), opens a dialog or stops the editor ("Cannot replace existing
+    object of a different class"), depending on the factory. Nothing is touched when this raises."""
+    if not unreal.EditorAssetLibrary.does_asset_exist(path):
+        return None
+    obj = unreal.load_asset(path)
+    if obj is None or not isinstance(obj, classes):
+        raise ExistingAssetError("%s exists but is a %s, not a %s: rename, move or delete it, then import again (it was not touched)"
+                                 % (path, type(obj).__name__ if obj is not None else "broken asset",
+                                    " / ".join(c.__name__ for c in classes)))
+    return obj
+
+
+def import_file(filename, dest, name=None, factory=None, options=None, classes=()):
+    """Import one file with an automated AssetImportTask and return the imported objects. `classes` names what may
+    already be at the destination (see existing_asset); a redirector left by a move or rename is not one of them."""
+    kinds = tuple(c for c in (getattr(unreal, n, None) for n in classes) if c is not None)
+    target = dest + "/" + (name or os.path.splitext(os.path.basename(filename))[0])
+    old = existing_asset(target, *kinds) if kinds else None
+    if old is not None and old.get_path_name().split(".")[0].lower() != target.lower():
+        raise ExistingAssetError("%s is a redirector to %s (the asset was moved or renamed): fix up the redirectors of the "
+                                 "folder or import into another folder" % (target, old.get_path_name().split(".")[0]))
     task = unreal.AssetImportTask()
     set_props(task, {"filename": filename, "destination_path": dest, "automated": True,
                      "replace_existing": True, "save": False})
@@ -177,7 +203,9 @@ def configure_texture(tex, meta, kind):
 
 def import_texture(path, dest, meta, kind):
     factory = unreal.TextureFactory() if hasattr(unreal, "TextureFactory") else None
-    objs = import_file(path, dest, meta.get("name"), factory)
+    # A long-lat .hdr may become a cube map, everything else is a Texture2D; the factory deletes what is not one.
+    kinds = ("Texture2D", "TextureCube") if path.lower().endswith(".hdr") else ("Texture2D",)
+    objs = import_file(path, dest, meta.get("name"), factory, None, kinds)
     tex = objs[0]
     configure_texture(tex, meta, kind)
     return tex
@@ -298,13 +326,15 @@ def import_mesh(path, dest, meta):
     else:
         options = interchange_mesh_options(meta, ext)  # .glb / .gltf / .obj are imported by Interchange
     try:
-        objs = import_file(path, dest, meta.get("name"), factory, options)
+        objs = import_file(path, dest, meta.get("name"), factory, options, ("StaticMesh",))
+    except ExistingAssetError:
+        raise
     except Exception as e:
         if options is None or factory is not None:
             raise
         warn("import of %s with the pipeline override failed (%s); retrying with engine defaults"
              % (os.path.basename(path), e))
-        objs = import_file(path, dest, meta.get("name"))
+        objs = import_file(path, dest, meta.get("name"), classes=("StaticMesh",))
     meshes = [o for o in objs if isinstance(o, unreal.StaticMesh)] or objs
     mesh = meshes[0]
     if meta.get("vat"):
@@ -317,7 +347,7 @@ def import_mesh(path, dest, meta):
 
 def import_vector_field(path, dest, meta):
     factory = unreal.VectorFieldStaticFactory() if hasattr(unreal, "VectorFieldStaticFactory") else None
-    objs = import_file(path, dest, meta.get("name"), factory)
+    objs = import_file(path, dest, meta.get("name"), factory, None, ("VectorFieldStatic",))
     save_asset(objs[0])
     return objs[0]
 
@@ -327,7 +357,7 @@ def import_point_cache(path, dest, meta):
     if factory_cls is None:
         warn("Houdini Niagara plugin not enabled (no HoudiniPointCacheFactory); skipped " + os.path.basename(path))
         return None
-    objs = import_file(path, dest, meta.get("name"), factory_cls())
+    objs = import_file(path, dest, meta.get("name"), factory_cls(), None, ("HoudiniPointCache",))
     save_asset(objs[0])
     return objs[0]
 
@@ -401,9 +431,8 @@ def create_flipbook_material(tex, dest, meta):
         raise RuntimeError("MaterialEditingLibrary unavailable")
     mat_name = flipbook_material_name(meta)
     mat_path = dest + "/" + mat_name
-    if unreal.EditorAssetLibrary.does_asset_exist(mat_path):
-        mat = unreal.load_asset(mat_path)
-    else:
+    mat = existing_asset(mat_path, unreal.Material)
+    if mat is None:
         mat = asset_tools().create_asset(mat_name, dest, unreal.Material, unreal.MaterialFactoryNew())
     if mat is None:
         raise RuntimeError("could not create " + mat_path)
@@ -499,6 +528,11 @@ def effect_flipbook_notes(plan, flipbooks):
     return scale, notes
 
 
+# An output's name can differ between engine versions: a Dynamic Parameter's outputs are named Param1..Param4
+# from UE 5.9 on, and found only by their channel up to 5.8. The plan uses the newer name.
+OUTPUT_FALLBACK = {"MaterialExpressionDynamicParameter": {"Param1": "R", "Param2": "G", "Param3": "B", "Param4": "A"}}
+
+
 def create_effect_material(plan, dest, assets, flipbooks=None):
     """Build one layer material from its plan (export_manifest.json, out.effect entry, meta.materials).
     Every step is guarded; the problems are returned so the result file lists what to fix by hand."""
@@ -509,9 +543,8 @@ def create_effect_material(plan, dest, assets, flipbooks=None):
         raise RuntimeError("MaterialEditingLibrary unavailable")
     name = plan["name"]
     path = dest + "/" + name
-    if unreal.EditorAssetLibrary.does_asset_exist(path):
-        mat = unreal.load_asset(path)
-    else:
+    mat = existing_asset(path, unreal.Material)
+    if mat is None:
         mat = asset_tools().create_asset(name, dest, unreal.Material, unreal.MaterialFactoryNew())
     if mat is None:
         raise RuntimeError("could not create " + path)
@@ -529,12 +562,13 @@ def create_effect_material(plan, dest, assets, flipbooks=None):
         lib.delete_all_material_expressions(mat)
     except Exception as e:
         problems.append("delete_all_material_expressions: %s" % e)
-    nodes = {}
+    nodes, classes = {}, {}
     for n in plan.get("nodes", []):
         cls = getattr(unreal, n["class"], None)
         if cls is None:
             problems.append("no class unreal.%s (node %s)" % (n["class"], n["id"]))
             continue
+        classes[n["id"]] = n["class"]
         try:
             expr = lib.create_material_expression(mat, cls, int(n.get("x", 0)), int(n.get("y", 0)))
         except Exception as e:
@@ -568,7 +602,11 @@ def create_effect_material(plan, dest, assets, flipbooks=None):
             problems.append("link %s -> %s: node missing" % (l["from"], l["to"]))
             continue
         try:
-            if not lib.connect_material_expressions(a, l.get("out", ""), b, l.get("in", "")):
+            ok = lib.connect_material_expressions(a, l.get("out", ""), b, l.get("in", ""))
+            older = OUTPUT_FALLBACK.get(classes.get(l["from"]), {}).get(l.get("out", ""))
+            if not ok and older is not None:
+                ok = lib.connect_material_expressions(a, older, b, l.get("in", ""))
+            if not ok:
                 problems.append("link %s.%s -> %s.%s refused" % (l["from"], l.get("out", ""), l["to"], l.get("in", "")))
         except Exception as e:
             problems.append("link %s -> %s: %s" % (l["from"], l["to"], e))
@@ -613,6 +651,31 @@ def create_standalone_flipbook_material(plan, tex, dest, assets, meta, record):
         warn("standalone material for %s failed: %s" % (meta.get("name"), e))
 
 
+def effect_leftovers(meta, dest, record):
+    """Assets of an earlier import of this effect that this export no longer makes. They are never deleted or changed
+    (they may be in use, or the user's own); each is listed in record["leftovers"] and the log so that it is not
+    taken for a current one."""
+    effect = meta.get("effect") or meta.get("name") or "effect"
+    timeline = meta.get("timeline") or {}
+    impact = meta.get("impact") or {}
+    rows = []
+    if not timeline:
+        rows.append(("LS_" + effect, "this export has no timeline (out.effect timeline is not sequence): it was not rebuilt, and its tracks "
+                     "belong to the materials and layers of the earlier import, not to the ones made now"))
+    if not [m for m in timeline.get("markers", []) if m.get("in_range", True)]:
+        rows.append(("CT_%s_Markers" % effect, "this export has no marker table: its rows are the marker times of the earlier import"))
+    if "material_plan" not in impact:
+        for prefix in ("MPC_", "PP_"):
+            rows.append((prefix + effect, "this export has no fx.impact screen effects or camera moves: it keeps the values of the earlier import"))
+    if not impact.get("camera_shake"):
+        rows.append(("CS_" + effect, "this export has no camera shake or lens punch: it keeps the values of the earlier import"))
+    found = record["leftovers"] = []
+    for name, reason in rows:
+        if unreal.EditorAssetLibrary.does_asset_exist(dest + "/" + name):
+            found.append({"asset": dest + "/" + name, "reason": reason})
+            warn("%s/%s is left over from an earlier import and was not changed: %s. Delete it if nothing uses it" % (dest, name, reason))
+
+
 def import_effect(meta, dest, assets, record, flipbooks=None):
     """out.effect: one material per layer, then print how to assemble the Niagara system.
     Decal layers get a Deferred Decal material and their placement in record["decal_placements"]."""
@@ -642,7 +705,16 @@ def import_effect(meta, dest, assets, record, flipbooks=None):
         # Decal layers (docs/spec/24-decals.md §5.3): the materials only; placing them is manual.
         record["decal_placements"] = [{"layer": L.get("name", ""), "material": (L.get("material") or {}).get("name", ""),
                                        "decal": L.get("decal") or {}} for L in decals]
-        log("decal layers: place them by hand (Decal Actor or Niagara Decal Renderer, steps below); this script does not spawn actors")
+        log("decal layers: place them by hand (Decal Actor or Niagara Decal Renderer, steps below); this script does not spawn actors"
+            if not meta.get("timeline") else "decal layers: LS_%s shows them placed; in a level place them by hand (steps below)" % effect)
+    if meta.get("timeline"):  # out.effect timeline = sequence; never fails the import
+        try:
+            create_level_sequence(meta, dest, assets, record)
+        except Exception as e:
+            record.setdefault("sequence", {})["status"] = "failed"
+            record["sequence"]["message"] = str(e)
+            warn("LS_%s was not finished: %s" % (effect, e))
+    effect_leftovers(meta, dest, record)
     if all(p.get("target") == "standalone" for p in meta.get("materials", [])) and meta.get("materials"):
         log("standalone materials only: put them on planes / meshes in the level (no Niagara system needed); see each material's notes")
     log("Niagara is not created by this script (no editing API for Niagara systems in Python).")
@@ -689,8 +761,10 @@ def import_sparse_volume(path, dest, meta, record, assets):
         warn("%s not imported: %s" % (name, why))
     else:
         factory_cls = getattr(unreal, "SparseVolumeTextureFactory", None)
-        # destination_name keeps the asset name stable: without it the factory names a re-import <name>_0000
-        svt = import_file(path, dest, name, factory_cls() if factory_cls is not None else None)[0]
+        # destination_name keeps the asset name stable: without it the factory names a re-import <name>_0000.
+        # One file makes a static texture, a sequence an animated one, and the factory cannot turn one into the other.
+        kind = "AnimatedSparseVolumeTexture" if int(meta.get("frames") or 1) > 1 else "StaticSparseVolumeTexture"
+        svt = import_file(path, dest, name, factory_cls() if factory_cls is not None else None, None, (kind,))[0]
         save_asset(svt)
         assets[name] = svt
         want = int(meta.get("frames") or 1)
@@ -720,8 +794,602 @@ def import_sparse_volume(path, dest, meta, record, assets):
     return svt, skip
 
 
+)PY";
+
+// LS_<effect> (docs/spec/28-timeline.md §6). Separate constants: MSVC limits one literal, also after concatenation, to 64 KB.
+const char* kSequenceScript = R"PY(# ----------------------------------------------------------------------------- level sequence (out.effect timeline)
+
+def editor_actors():
+    """The editor's actor subsystem and world, or an error that says what is missing."""
+    cls = getattr(unreal, "EditorActorSubsystem", None)
+    sub = unreal.get_editor_subsystem(cls) if cls is not None else None
+    if sub is None:
+        raise RuntimeError("the editor has no EditorActorSubsystem (run the script in the editor, or with -run=pythonscript)")
+    return sub
+
+
+class SequenceWriter:
+    """Fills one LevelSequence from the timeline block of an out.effect entry (docs/spec/28-timeline.md section 6).
+    Actors are spawnables: each is configured on a transient actor in the editor world, copied into the sequence and
+    destroyed at once, so the level keeps nothing and is not modified."""
+
+    def __init__(self, seq, timeline):
+        self.seq = seq
+        self.t = timeline
+        num, den = timeline["frame_rate"]
+        self.rate = (int(num), int(den))
+        self.actors = editor_actors()
+        self.linear = unreal.MovieSceneKeyInterpolation.LINEAR
+        self.tick_unit = unreal.MovieSceneTimeUnit.TICK_RESOLUTION
+        self.folders = {}
+        self.count = 0
+
+    # ---- time
+    def setup(self):
+        num, den = self.rate
+        seq, t = self.seq, self.t
+        # Every frame must fall on a whole tick: 24000 ticks per second, or a multiple of an odd frame rate.
+        ticks = (24000, 1)
+        if 24000 * den % num != 0:
+            ticks = (num * (24000 * den // num + 1), den)
+        seq.set_tick_resolution_directly(unreal.FrameRate(*ticks))
+        seq.set_display_rate(unreal.FrameRate(num, den))
+        self.ticks_per_frame = ticks[0] * den / float(ticks[1] * num)
+        self.start, self.end = float(t["frame_range"][0]), float(t["frame_end_exclusive"])
+        seq.set_playback_start(int(self.start // 1))
+        seq.set_playback_end(int(-(-self.end // 1)))
+        s0, s1 = self.start * den / float(num), self.end * den / float(num)
+        pad = 0.05 * (s1 - s0)
+        for name in ("set_view_range_start", "set_work_range_start"):
+            getattr(seq, name)(s0 - pad)
+        for name in ("set_view_range_end", "set_work_range_end"):
+            getattr(seq, name)(s1 + pad)
+
+    def tick(self, frame):
+        return unreal.FrameNumber(int(round(float(frame) * self.ticks_per_frame)))
+
+    def clear(self):
+        """Empty an existing sequence in place: level references to the asset stay valid and no dialog opens."""
+        seq = self.seq
+        for b in list(seq.get_bindings()):
+            if b.is_valid():  # newer versions remove the component bindings with their actor
+                b.remove()
+        for track in list(seq.get_tracks()):
+            seq.remove_track(track)
+        for track in list(seq.find_tracks_by_type(unreal.MovieSceneCameraCutTrack)):
+            seq.remove_track(track)
+        seq.delete_marked_frames()
+        for folder in list(seq.get_root_folders_in_sequence()):
+            seq.remove_root_folder_from_sequence(folder)
+
+    def folder(self, name, binding):
+        if name not in self.folders:
+            self.folders[name] = self.seq.add_root_folder_to_sequence(name)
+        self.folders[name].add_child_object_binding(binding)
+
+    def mark(self, m):
+        mark = unreal.MovieSceneMarkedFrame()
+        color = [float(c) for c in m.get("color", [1, 1, 1, 1])]
+        # Color and comment are not script properties in every version; the struct's text form has them.
+        def quoted(s):  # a line break inside the quotes ends the text form: the mark would lose its colour and comment
+            return s.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n")
+
+        text = '(FrameNumber=(Value=%d),Label="%s",Comment="%s",CustomColor=(R=%f,G=%f,B=%f,A=1.0),bUseCustomColor=True)' % (
+            self.tick(m["frame"]).value, quoted(m["name"]), quoted(m.get("comment", "")), color[0], color[1], color[2])
+        try:
+            mark.import_text(text)
+        except Exception:
+            pass
+        if str(mark.get_editor_property("label")) != m["name"]:
+            mark = unreal.MovieSceneMarkedFrame()
+            mark.set_editor_property("label", m["name"])
+            mark.set_editor_property("frame_number", self.tick(m["frame"]))
+        self.seq.add_marked_frame_to_sequence(mark, self.tick_unit)
+
+    # ---- actors
+    def add_spawnable(self, actor):
+        """The sequence's own function works on a closed sequence; its replacement (5.5+) needs it open in Sequencer."""
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            if hasattr(self.seq, "add_spawnable_from_instance"):
+                binding = self.seq.add_spawnable_from_instance(actor)
+            else:
+                unreal.LevelSequenceEditorBlueprintLibrary.open_level_sequence(self.seq)
+                binding = unreal.get_editor_subsystem(unreal.LevelSequenceEditorSubsystem).add_spawnable_from_instance(self.seq, actor)
+        if not binding.is_valid():
+            raise RuntimeError("could not add %s to the sequence as a spawnable" % actor.get_class().get_name())
+        return binding
+
+    def temporary(self, actor_class, use=lambda actor: None):
+        """use(actor) on a transient actor in the editor world. It is destroyed at once and the selection is put back."""
+        selected = list(self.actors.get_selected_level_actors())
+        actor = self.actors.spawn_actor_from_class(actor_class, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0), True)
+        if actor is None:
+            raise RuntimeError("could not spawn a temporary %s in the editor world" % actor_class.__name__)
+        try:
+            return use(actor)
+        finally:
+            self.actors.destroy_actor(actor)
+            self.actors.set_selected_level_actors(selected)
+
+    def spawnable(self, actor_class, name, folder, configure, spans=None, active=True):
+        """A spawnable of actor_class; configure(actor) sets it up and returns the component to animate (or None).
+        Returns (actor binding, component binding)."""
+        def bind(actor):
+            component = configure(actor)
+            binding = self.add_spawnable(actor)
+            child = None
+            if component is not None:
+                child = self.seq.add_possessable(component)  # also makes a possessable for the temporary actor
+                auto = child.get_parent()
+                child.set_parent(binding)
+                if auto.is_valid() and auto.get_id().to_string() != binding.get_id().to_string():  # str() has the address, 5.8 has no ==
+                    auto.remove()
+            return binding, child
+
+        binding, child = self.temporary(actor_class, bind)
+        binding.set_display_name(name)
+        self.folder(folder, binding)
+        self.spawn_range(binding, spans or [[self.start, self.end]], active)
+        self.count += 1
+        return binding, child
+
+    def spawn_range(self, binding, spans, active):
+        """The actor exists only during `spans` (frames, end exclusive)."""
+        for track in binding.find_tracks_by_exact_type(unreal.MovieSceneSpawnTrack) or [binding.add_track(unreal.MovieSceneSpawnTrack)]:
+            for section in track.get_sections() or [track.add_section()]:
+                self.set_range(section, spans)
+                channel = section.get_all_channels()[0]
+                channel.set_default(True)
+                for a, b in (spans if len(spans) > 1 else []):
+                    channel.add_key(self.tick(a), True, 0.0, self.tick_unit)
+                    if b != spans[-1][1]:
+                        channel.add_key(self.tick(b), False, 0.0, self.tick_unit)
+                if not active:
+                    section.set_is_active(False)
+
+    def set_range(self, section, spans):
+        section.set_range(int(float(spans[0][0]) // 1), int(-(-float(spans[-1][1]) // 1)))
+
+    # ---- keys
+    def keys(self, channel, keys, index=None, scale=1.0):
+        values = [(v if index is None else v[index]) * scale for v in keys["values"]]
+        channel.set_default(values[0])
+        for f, v in zip(keys["frames"], values):
+            channel.add_key(self.tick(f), v, 0.0, self.tick_unit, self.linear)
+
+    def transform(self, binding, spans, item):
+        """location [cm], rotation [pitch, yaw, roll], scale; a missing one keeps its default."""
+        track = binding.add_track(unreal.MovieScene3DTransformTrack)
+        section = track.add_section()
+        self.set_range(section, spans)
+        ch = section.get_all_channels()  # Location.X/Y/Z, Rotation.X (roll) / Y (pitch) / Z (yaw), Scale.X/Y/Z
+        identity = {"location": [0.0] * 3, "rotation": [0.0] * 3, "scale": [1.0] * 3}
+        for name, channels in (("location", (0, 1, 2)), ("rotation", (4, 5, 3)), ("scale", (6, 7, 8))):
+            keys = item.get(name)
+            for i, c in enumerate(channels):
+                if keys is None:
+                    ch[c].set_default(identity[name][i])
+                else:
+                    self.keys(ch[c], keys, i)
+        return section
+
+    def prop(self, binding, name, spans, keys, track_class=None, color=False):
+        """Property track; `name` is the engine's property name, e.g. Intensity."""
+        track = binding.add_track(track_class or unreal.MovieSceneFloatTrack)
+        track.set_property_name_and_path(name, name)
+        section = track.add_section()
+        self.set_range(section, spans)
+        ch = section.get_all_channels()
+        if color:
+            for i in range(3):
+                self.keys(ch[i], keys, i)
+            ch[3].set_default(1.0)
+        else:
+            self.keys(ch[0], keys)
+
+    def material(self, binding, spans, scalars, colors=None, slots=1, decal=False):
+        """Material parameter tracks of a component: scalars {name: keys}, colors {name: RGBA keys}."""
+        for slot in range(max(1, slots)):
+            track = binding.add_track(unreal.MovieSceneComponentMaterialTrack)
+            info = unreal.ComponentMaterialInfo()
+            kinds = unreal.ComponentMaterialType
+            info.set_editor_property("material_type", kinds.DECAL_MATERIAL if decal else kinds.INDEXED_MATERIAL)
+            if not decal:
+                info.set_editor_property("material_slot_index", slot)
+            track.set_material_info(info)
+            section = track.add_section()
+            self.set_range(section, spans)
+            for name, keys in sorted(scalars.items()):
+                p = unreal.MaterialParameterInfo()
+                p.set_editor_property("name", name)
+                for f, v in zip(keys["frames"], keys["values"]):
+                    section.add_scalar_parameter_key(p, self.tick(f), float(v), "", "", self.linear)
+            for name, keys in sorted((colors or {}).items()):
+                p = unreal.MaterialParameterInfo()
+                p.set_editor_property("name", name)
+                for f, v in zip(keys["frames"], keys["values"]):
+                    section.add_color_parameter_key(p, self.tick(f), unreal.LinearColor(*[float(c) for c in v]), "", "",
+                                                    unreal.ParameterChannelNames(), self.linear)
+
+
 )PY"
-    R"PY(# ----------------------------------------------------------------------------- main
+    R"PY(def sequence_asset(name, assets, dest, what):
+    """An asset the sequence uses: just imported, already in the destination, or an engine path."""
+    if name in assets:
+        return assets[name]
+    path = name if name.startswith("/") else dest + "/" + name
+    obj = unreal.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
+    if obj is None:
+        raise RuntimeError("%s %s is not in the project" % (what, name))
+    return obj
+
+
+def add_sequence_layer(w, layer, dest, assets, active):
+    """Spawnables of one layer (one per sprite): mesh / plane with its standalone material, or a decal."""
+    a = layer["actor"]
+    material = sequence_asset(a["material"], assets, dest, "material")
+    spans = layer["spans"]
+    mesh = sequence_asset(a["mesh"], assets, dest, "mesh") if a["kind"] != "decal" else None
+    blend = material.get_editor_property("blend_mode") if a["kind"] != "decal" else None
+    solid = blend in (unreal.BlendMode.BLEND_OPAQUE, unreal.BlendMode.BLEND_MASKED)
+
+    def configure_mesh(actor):
+        c = actor.static_mesh_component
+        set_props(c, {"mobility": unreal.ComponentMobility.MOVABLE})
+        c.set_static_mesh(mesh)
+        for slot in range(max(1, c.get_num_materials())):
+            c.set_material(slot, material)
+        set_props(c, {"cast_shadow": solid, "translucency_sort_priority": int(a.get("sort_priority", 0))})
+        c.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+        return c
+
+    def configure_decal(actor):
+        c = actor.decal
+        c.set_decal_material(material)
+        c.set_editor_property("decal_size", unreal.Vector(*[float(v) for v in a["decal_size"]]))
+        c.set_sort_order(int(a.get("sort_priority", 0)))
+        return c
+
+    slots = max(1, len(mesh.get_editor_property("static_materials"))) if mesh is not None else 1
+    many = len(a["instances"]) > 1
+    for i, inst in enumerate(a["instances"]):
+        own = inst.get("spans", spans)
+        name = "%s_%02d" % (layer["name"], i + 1) if many else layer["name"]
+        if mesh is None:
+            binding, comp = w.spawnable(unreal.DecalActor, name, "Layers", configure_decal, own, active)
+        else:
+            binding, comp = w.spawnable(unreal.StaticMeshActor, name, "Layers", configure_mesh, own, active)
+        w.transform(binding, own, inst)
+        colors = {"Tint": inst["tint"]} if "tint" in inst else {}
+        w.material(comp, own, a["scalars"], colors, slots, mesh is None)
+
+
+def add_sequence_volume(w, layer, dest, assets):
+    """Heterogeneous Volume of an fx.volume layer; its Frame is keyed (Playing stays off), so it scrubs."""
+    a = layer["actor"]
+    material = sequence_asset(a["material"], assets, dest, "material")
+
+    def configure(actor):
+        c = actor.get_component_by_class(unreal.HeterogeneousVolumeComponent)
+        c.set_material(0, material)
+        for key in ("playing", "looping"):
+            try:
+                c.set_editor_property(key, False)
+            except Exception:
+                pass
+        return c
+
+    binding, comp = w.spawnable(unreal.HeterogeneousVolume, layer["name"], "Layers", configure, layer["spans"])
+    w.transform(binding, layer["spans"], a["instances"][0])
+    w.prop(comp, "Frame", layer["spans"], a["frame"])
+    scalars = {}
+    for mul, names in (("density_mul", ("DensityScale",)), ("emissive_mul", ("EmissionScale", "FlameIntensity"))):
+        for name in names if mul in a else ():
+            try:
+                base = unreal.MaterialEditingLibrary.get_material_default_scalar_parameter_value(material, name)
+            except Exception:
+                continue
+            scalars[name] = {"frames": a[mul]["frames"], "values": [base * v for v in a[mul]["values"]]}
+    if scalars:
+        w.material(comp, layer["spans"], scalars)
+
+
+def add_sequence_light(w, light):
+    """A point / directional light with the preview's brightness. The preview's own sun is added switched off."""
+    a = light["actor"]
+    point = a["kind"] == "point_light"
+
+    def configure(actor):
+        c = actor.get_component_by_class(unreal.PointLightComponent if point else unreal.DirectionalLightComponent)
+        c.set_editor_property("mobility", unreal.ComponentMobility.MOVABLE)
+        set_props(c, {"intensity": float(a["intensity"]["values"][0]), "cast_shadows": False})
+        if point:
+            set_props(c, {"use_inverse_squared_falloff": False, "light_falloff_exponent": float(a["falloff_exponent"]),
+                          "attenuation_radius": float(a["attenuation_radius"]["values"][0])})
+        return c
+
+    env = bool(light.get("environment"))
+    cls = unreal.PointLight if point else unreal.DirectionalLight
+    binding, comp = w.spawnable(cls, light["name"], "Preview environment" if env else "Lights", configure, light["spans"], not env)
+    w.transform(binding, light["spans"], a)
+    w.prop(comp, "Intensity", light["spans"], a["intensity"])
+    w.prop(comp, "LightColor", light["spans"], a["color"], unreal.MovieSceneColorTrack, True)
+    if point and len(a["attenuation_radius"]["values"]) > 1:
+        w.prop(comp, "AttenuationRadius", light["spans"], a["attenuation_radius"])
+
+
+def add_sequence_camera(w, cam):
+    """CineCamera with the preview's position, rotation and vertical field of view, and the camera cut to it."""
+    def configure(actor):
+        c = actor.get_cine_camera_component()
+        film = c.get_editor_property("filmback")
+        set_props(film, {"sensor_width": float(cam["sensor_width_mm"]), "sensor_height": float(cam["sensor_height_mm"])})
+        c.set_editor_property("filmback", film)
+        lens = c.get_editor_property("lens_settings")
+        set_props(lens, {"min_focal_length": 0.1, "max_focal_length": 10000.0})
+        c.set_editor_property("lens_settings", lens)
+        focus = c.get_editor_property("focus_settings")
+        focus.set_editor_property("focus_method", unreal.CameraFocusMethod.DISABLE)
+        c.set_editor_property("focus_settings", focus)
+        c.set_editor_property("current_focal_length", float(cam["focal_length_mm"]["values"][0]))
+        return c
+
+    spans = [[w.start, w.end]]
+    binding, comp = w.spawnable(unreal.CineCameraActor, "PreviewCamera", "Camera", configure, spans)
+    w.transform(binding, spans, cam)
+    w.prop(comp, "CurrentFocalLength", spans, cam["focal_length_mm"])
+    cut = w.seq.add_track(unreal.MovieSceneCameraCutTrack).add_section()
+    w.set_range(cut, spans)
+    cut.set_camera_binding_id(w.seq.get_binding_id(binding))
+    return binding
+
+
+def add_sequence_niagara(w, system, name):
+    """The assembled NS_<effect>, evaluated at the sequence time (Desired Age), so it scrubs."""
+    def configure(actor):
+        c = actor.get_component_by_class(unreal.NiagaraComponent)
+        c.set_asset(system)
+        return c
+
+    binding, comp = w.spawnable(unreal.NiagaraActor, name, "Niagara", configure)
+    section = comp.add_track(unreal.MovieSceneNiagaraSystemTrack).add_section()
+    w.set_range(section, [[w.start, w.end]])
+    section.set_age_update_mode(unreal.NiagaraAgeUpdateMode.DESIRED_AGE)
+
+
+def import_marker_table(effect, dest, csv_path):
+    """CT_<effect>_Markers: a Curve Table, row = marker name, value = seconds. A Data Table would need a row struct
+    that the engine does not have and Python cannot create; Blueprint reads this one with Evaluate Curve Table Row."""
+    factory = unreal.CSVImportFactory()
+    settings = factory.get_editor_property("automated_import_settings")
+    settings.set_editor_property("import_type", unreal.CSVImportType.ECSV_CURVE_TABLE)
+    settings.set_editor_property("import_curve_interp_mode", unreal.RichCurveInterpMode.RCIM_CONSTANT)
+    factory.set_editor_property("automated_import_settings", settings)
+    table = import_file(csv_path, dest, "CT_%s_Markers" % effect, factory, None, ("CurveTable",))[0]  # over another class the factory stops the editor
+    save_asset(table)
+    return table
+
+
+)PY"
+    R"PY(def begin_hidden_edit(title):
+    """Open an undo transaction that end_hidden_edit throws away. Every temporary actor otherwise leaves "Add Actor" and
+    "Delete Actors" in the undo history, and undoing those puts the actors into the level. Cancelling removes the entry
+    without undoing anything (UTransBuffer::Cancel), so the assets keep what was built. Returns the transaction index:
+    0 = ours, above 0 = inside somebody else's, -1 = no undo buffer (a commandlet)."""
+    try:
+        return int(unreal.SystemLibrary.begin_transaction("VFXTool", unreal.Text(title), None))
+    except Exception:
+        return -1
+
+
+def end_hidden_edit(index):
+    try:
+        if index == 0:
+            unreal.SystemLibrary.cancel_transaction(0)
+        elif index > 0:  # a transaction cannot be cancelled in part: the outer one keeps the entries
+            unreal.SystemLibrary.end_transaction()
+    except Exception as e:
+        warn("could not close the undo transaction: %s" % e)
+
+
+def reload_saved_asset(obj):
+    """Read an asset's package back from disk, dropping what this run did to it. True when the saved version is back.
+    It never asks (ASSUME_POSITIVE also reloads a modified package) and refuses a package that was never saved.
+    The engine clears the undo history when it reloads a package."""
+    try:
+        mode = unreal.ReloadPackagesInteractionMode.ASSUME_POSITIVE
+        result = unreal.EditorLoadingAndSavingUtils.reload_packages([obj.get_outermost()], mode)
+        return bool(result[0] if isinstance(result, (tuple, list)) else result)
+    except Exception as e:
+        warn("could not read %s back from disk: %s" % (obj.get_name(), e))
+        return False
+
+
+def create_level_sequence(meta, dest, assets, record):
+    """LS_<effect>: the effect on the preview's timeline, to scrub in Sequencer (docs/spec/28-timeline.md section 6).
+    record gets "sequence", "sequence_skipped" (layers it cannot show, with the reason), "sequence_notes", "sequence_steps".
+    An existing LS_ is rebuilt in place; when that fails its saved version is read back, so it is never left empty."""
+    t = meta["timeline"]
+    name = "LS_" + t["effect"]
+    path = dest + "/" + name
+    info = record["sequence"] = {"asset": path, "status": "failed", "message": ""}
+    record["sequence_skipped"], record["sequence_notes"] = [], []
+    w = SequenceWriter(None, t)
+    w.temporary(unreal.StaticMeshActor)  # before anything is created or emptied: stops here when the editor cannot place actors now
+    seq = existing_asset(path, unreal.LevelSequence)
+    existed = seq is not None
+    if seq is None:
+        seq = asset_tools().create_asset(name, dest, unreal.LevelSequence, unreal.LevelSequenceFactoryNew())
+    if seq is None:
+        raise RuntimeError("could not create " + path)
+    w.seq = seq
+    failure = None
+    undo = begin_hidden_edit("VFXTool: build " + name)
+    try:
+        fill_level_sequence(w, existed, meta, dest, assets, record)
+    except Exception as e:
+        failure = e
+    end_hidden_edit(undo)
+    if failure is None:
+        return
+    if not existed:
+        state = "the new %s is unfinished and was not saved; the next import builds it again" % name
+    elif reload_saved_asset(seq):
+        info["restored"] = True
+        state = "the saved %s was read back from disk, so it is as it was before this import" % name
+    else:
+        state = ("%s is left half rebuilt in the editor and was NOT saved: do not save it. Asset Actions > Reload, or closing the "
+                 "editor without saving it, brings the old one back" % name)
+    raise RuntimeError("%s; %s" % (failure, state))
+
+
+def fill_level_sequence(w, existed, meta, dest, assets, record):
+    """The content of LS_<effect>; create_level_sequence handles the asset, the undo history and a failure."""
+    t = meta["timeline"]
+    effect = t["effect"]
+    name = "LS_" + effect
+    path = dest + "/" + name
+    seq, info, skipped, notes = w.seq, record["sequence"], record["sequence_skipped"], record["sequence_notes"]
+
+    def skip(layer, reason):
+        skipped.append({"layer": layer["name"], "type": layer.get("type", ""), "reason": reason})
+        log("%s: layer %s is not shown: %s" % (name, layer["name"], reason))
+
+    if existed:
+        w.clear()
+        notes.append("%s was rebuilt in place: tracks added to it by hand are gone (work in a duplicate, or a master sequence that uses it as a subsequence)" % name)
+    w.setup()
+
+    marks = [m for m in t.get("markers", []) if m.get("in_range", True)]
+    for m in marks:
+        w.mark(m)
+    info["markers"] = [m["name"] for m in marks]
+    for m in t.get("markers", []):
+        if m not in marks:
+            notes.append("marker %s (frame %s) is outside the sequence" % (m["name"], m["frame"]))
+
+    camera = None
+    if "camera" in t:
+        try:
+            camera = add_sequence_camera(w, t["camera"])
+        except Exception as e:
+            skip({"name": "PreviewCamera", "type": "camera"}, "error: %s" % e)
+    else:
+        notes.append(t.get("camera_note", "no camera"))
+
+    # An assembled Niagara system holds every layer, so the layer actors stay in the sequence switched off.
+    ns_path = dest + "/NS_" + effect
+    niagara = False
+    if unreal.EditorAssetLibrary.does_asset_exist(ns_path) and hasattr(unreal, "MovieSceneNiagaraSystemTrack"):
+        try:
+            add_sequence_niagara(w, unreal.load_asset(ns_path), "NS_" + effect)
+            niagara = True
+            notes.append("NS_%s is played with Desired Age; the mesh, sprite and ribbon actors are in the sequence switched off (their Spawn section "
+                         "is inactive) so nothing shows twice. Decals and lights stay on: switch them off if the Niagara system has them" % effect)
+        except Exception as e:
+            notes.append("NS_%s could not be added: %s" % (effect, e))
+            warn("%s: NS_%s could not be added: %s" % (name, effect, e))
+
+    flipbook_of = {}  # flipbook layers replaced by their Heterogeneous Volume
+    layer_notes = {}  # what the exporter says about a layer -> the layers
+    for layer in t["layers"]:
+        a = layer["actor"]
+        if a["kind"] != "volume":
+            continue
+        if a["asset"] not in assets:
+            why = "its Sparse Volume Texture %s was not imported (OpenVDB needs a Windows or Linux editor)" % a["asset"]
+            skip(layer, why + ("; the flipbook layer %s stands in for it" % a["flipbook_layer"] if a.get("flipbook_layer") else ""))
+            continue
+        try:
+            add_sequence_volume(w, layer, dest, assets)
+            if a.get("flipbook_layer"):
+                flipbook_of[a["flipbook_layer"]] = layer["name"]
+        except Exception as e:
+            skip(layer, "error: %s" % e)
+    for layer in t["layers"]:
+        a = layer["actor"]
+        if a["kind"] == "volume":
+            continue
+        if a["kind"] == "none":
+            skip(layer, "no actor of its own: NS_%s plays it if the system has its emitter" % effect if niagara else a["reason"])
+        elif layer["name"] in flipbook_of:
+            skip(layer, "the Heterogeneous Volume of layer %s is used instead" % flipbook_of[layer["name"]])
+        else:
+            try:
+                add_sequence_layer(w, layer, dest, assets, a["kind"] == "decal" or not niagara)
+                for note in a.get("notes", []):
+                    layer_notes.setdefault(note, []).append(layer["name"])
+            except Exception as e:
+                skip(layer, "error: %s" % e)
+    notes.extend("%s: %s" % (", ".join(names), note) for note, names in sorted(layer_notes.items()))
+    for light in t.get("lights", []):
+        try:
+            add_sequence_light(w, light)
+            if light.get("environment"):
+                notes.append("%s is the preview's sun; it is switched off (activate its Spawn section to light an empty level)" % light["name"])
+        except Exception as e:
+            skip(light, "error: %s" % e)
+    errors = [k["reason"][7:] for k in skipped if k["reason"].startswith("error: ")]
+    if w.count == 0 and errors:
+        raise RuntimeError("no actor could be added to the sequence (%s)" % errors[0])
+
+    impact_tracks = globals().get("add_impact_tracks")
+    if meta.get("impact") and impact_tracks is not None:
+        try:
+            impact_tracks(seq, camera, meta, dest, assets, record)
+        except Exception as e:
+            notes.append("impact tracks failed: %s" % e)
+            warn("%s: impact tracks failed: %s" % (name, e))
+
+    table = os.path.join(SCRIPT_DIR, os.path.dirname(record.get("path", "")), "FX_%s_Markers.csv" % effect)
+    if marks and os.path.isfile(table):
+        try:
+            import_marker_table(effect, dest, table)
+            info["marker_table"] = "%s/CT_%s_Markers" % (dest, effect)
+        except Exception as e:
+            notes.append("marker table CT_%s_Markers failed: %s" % (effect, e))
+            warn("marker table for %s failed: %s" % (effect, e))
+
+    save_asset(seq)
+    try:  # redraw it if it is open in Sequencer
+        editor = unreal.LevelSequenceEditorBlueprintLibrary
+        if editor.get_current_level_sequence() == seq:
+            editor.refresh_current_level_sequence()
+    except Exception:
+        pass
+    info.update({"status": "updated" if existed else "created", "frames": t["frame_range"], "bindings": w.count})
+    impact = meta.get("impact") or {}
+    steps = record["sequence_steps"] = [
+        "Open %s in Sequencer%s and scrub; frame numbers are the tool's" % (
+            path, ", turn on the camera cut's camera icon to see the preview's framing," if camera is not None else ""),
+        "In gameplay: Level Sequence Player > Play, Play To (Marked Frame) or Set Playback Position%s" % (
+            (" with a marker's name; or Evaluate Curve Table Row on CT_%s_Markers (In XY 0) = seconds from the start, rows: %s" % (
+                effect, ", ".join(m.get("table_row", m["name"]) for m in marks))) if "marker_table" in info
+            else " with a marker's name" if marks else ""),
+    ]
+    if camera is not None:
+        steps.append("Playing it takes the player's view: the Camera Cuts track switches to PreviewCamera. To keep the game camera turn on "
+                     "Disable Camera Cuts in the Playback settings of the Level Sequence Actor (or of Create Level Sequence Player)" +
+                     ("; the shake and lens punch of the sequence are on PreviewCamera and are then not seen: start %s on the game camera instead"
+                      % impact["camera_shake"]["name"] if impact.get("camera_shake") else ""))
+    steps.append("The actors are keyed where the preview had them, in world space. To play the effect somewhere else: on the Level Sequence Actor "
+                 "turn on Override Instance Data and set Transform Origin Actor (or Transform Origin) in its Default Instance Data")
+    if "collection" in impact:
+        centers = [list(c)[:3] for c in (impact.get("samples") or {}).get("center_ue_cm", [])]
+        steps.append("%s Center (the middle of the blur, the colour fringes and the speed lines) is a world position that the Transform Origin does "
+                     "not move: set it to the hit's place with Set Vector Parameter Value%s" % (
+                         impact["collection"]["name"], " after deleting the Center keys of the %s track (they would overwrite it every frame)"
+                         % impact["collection"]["name"] if any(c != centers[0] for c in centers) else ""))
+    log("%s %s: %d actor(s), %d marker(s), %d layer(s) not shown" % (name, info["status"], w.count, len(marks), len(skipped)))
+    for line in steps + notes:
+        log("  " + line)
+
+
+)PY";
+
+const char* kScriptMain = R"PY(# ----------------------------------------------------------------------------- main
 
 def write_result(result):
     """Write import_result.json next to the manifest. A headless editor run cannot return an exit code
@@ -750,7 +1418,21 @@ def engine_version():
         return ""
 
 
+def play_session_running():
+    """True during Play In Editor / Simulate. The editor's asset functions then answer "no such asset" for everything, so
+    the import would create its assets over the existing ones (an Overwrite dialog, or worse). A commandlet has no play
+    session. The play world is asked for, not LevelEditorSubsystem.is_in_play_in_editor: in a commandlet of UE 5.8 that
+    function reads a null pointer and the editor stops (nothing a try can catch)."""
+    try:
+        sub = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem)
+        return sub is not None and sub.get_game_world() is not None
+    except Exception:
+        return False
+
+
 def run_import(result):
+    if play_session_running():
+        raise RuntimeError("a Play In Editor session is running: stop it (Esc or the Stop button) and run this script again; nothing was imported")
     manifest = load_manifest()
     dest = os.environ.get("VFXTOOL_UE_PATH") or manifest.get("ue_content_path") or "/Game/VFX/Generated"
     dest = dest.rstrip("/")
@@ -816,6 +1498,7 @@ def run_import(result):
             elif kind == "sparse_volume":
                 asset, skip_reason = import_sparse_volume(path, dest, meta, record, assets)
             elif kind == "effect":
+                import_impact(meta, dest, assets, record)  # first: the Level Sequence uses PP_ and MPC_
                 import_effect(meta, dest, assets, record, flipbooks)
             elif kind == "vat":
                 # The VAT description itself is not an asset: report the decode parameters.
@@ -995,9 +1678,10 @@ std::string erosionBandNode(MaterialPlan& p, const json& e, const std::string& s
 }
 
 // UV chain: TextureCoordinate (tiling) [+ UVOffset (static offset)] -> Panner (scroll) [+ distortion].
-// Returns {node, output}.
+// `clock` (a node) replaces the Panner's world time. Returns {node, output}.
 std::pair<std::string, std::string> uvChain(MaterialPlan& p, const json& scale, const json& scroll, int y,
-                                            const std::pair<std::string, std::string>& distortion, const json& offset = json()) {
+                                            const std::pair<std::string, std::string>& distortion, const json& offset = json(),
+                                            const std::string& clock = {}) {
     const float su = scale.is_array() && scale.size() >= 2 ? scale[0].get<float>() : 1.0f;
     const float sv = scale.is_array() && scale.size() >= 2 ? scale[1].get<float>() : 1.0f;
     const float pu = scroll.is_array() && scroll.size() >= 2 ? scroll[0].get<float>() : 0.0f;
@@ -1016,6 +1700,7 @@ std::pair<std::string, std::string> uvChain(MaterialPlan& p, const json& scale, 
     if (pu != 0.0f || pv != 0.0f) {
         const std::string pan = p.node("MaterialExpressionPanner", {{"speed_x", pu}, {"speed_y", pv}}, -1600, y);
         p.link(cur, "", pan, "Coordinate");
+        if (!clock.empty()) p.link(clock, "", pan, "Time");
         cur = pan;
     }
     if (!distortion.first.empty()) cur = p.binary("MaterialExpressionAdd", cur, out, distortion.first, distortion.second, -1400, y);
@@ -1036,12 +1721,14 @@ struct StandaloneSpec {
     int frames = 0;           // out.flipbook: frame = life x frames (no curves texture)
     int cells = 0;            // cells the frame index wraps at (0 = columns x rows)
     bool scale = false;       // World Position Offset from the scale curve (row 1 B)
+    bool sequence = false;    // out.effect timeline = sequence: LayerAge, CurveScale and UV scroll on the effect clock (docs/spec/28 §5.1)
 };
 
 struct Timeline {
     std::string life, visible, lut0, lut1; // lut0 = particle colour RGBA, lut1 = (erosion threshold, frame, scale, 1)
     std::pair<std::string, std::string> frame;
     std::string age; // te - LayerStart: seconds since the layer start (the flow-map clock, docs/spec/27 §5.2)
+    std::string scrollClock; // Time of the UV Panners ("" = world time)
 };
 
 Timeline standaloneTimeline(MaterialPlan& p, const StandaloneSpec& sa) {
@@ -1070,6 +1757,17 @@ Timeline standaloneTimeline(MaterialPlan& p, const StandaloneSpec& sa) {
     const std::string ls = p.scalar("LayerStart", sa.layerStart, x + 960, y + 120);
     const std::string tl = p.binary("MaterialExpressionSubtract", te, "", ls, "", x + 1120, y);
     t.age = tl;
+    if (sa.sequence) {
+        // LayerAge >= 0 replaces the layer's age: the Level Sequence keys the preview's, which follows fx.timeshift and hit stops.
+        const std::string la = p.scalar("LayerAge", -1.0f, x + 960, y - 240);
+        const std::string use = p.node("MaterialExpressionStep", {{"const_y", 0.0f}}, x + 1120, y - 240);
+        p.link(la, "", use, "X");
+        t.age = p.node("MaterialExpressionLinearInterpolate", json::object(), x + 1280, y - 240);
+        p.link(tl, "", t.age, "A");
+        p.link(la, "", t.age, "B");
+        p.link(use, "", t.age, "Alpha");
+        t.scrollClock = t.age;
+    }
     const std::string ld = p.scalar("LayerDuration", std::max(1e-3f, sa.layerDuration), x + 1120, y + 120);
     const std::string life = p.binary("MaterialExpressionDivide", tl, "", ld, "", x + 1280, y);
     // Visible while 0 <= life <= 1.
@@ -1166,7 +1864,7 @@ FlowNodes flowSetup(MaterialPlan& p, const json& flow, const json& ref, const Te
     const std::string period = p.scalar("FlowPeriod", std::max(0.01f, jf(flow, "period_s", 1.0f)), x, y + 120);
     const std::string periodSafe = p.binaryConst("MaterialExpressionMax", period, "", 0.001f, x + 150, y + 120);
     const std::string cycles = p.binary("MaterialExpressionDivide", clock, "", periodSafe, "", x + 300, y);
-    auto uv = uvChain(p, jv(flow, "uv_scale", json()), jv(flow, "uv_scroll", json()), y + 300, {});
+    auto uv = uvChain(p, jv(flow, "uv_scale", json()), jv(flow, "uv_scroll", json()), y + 300, {}, json(), standalone ? standalone->scrollClock : std::string());
     const std::string ft = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "FlowTex"}}, x + 300, y + 300);
     p.texture(ft, textureRef(ref));
     p.link(uv.first, uv.second, ft, "UVs");
@@ -1268,7 +1966,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
     const bool hasDist = mat.contains("distortion") && tex.contains("distortion");
     if (hasDist) {
         const json d = mat["distortion"];
-        auto uv = uvChain(p, jv(d, "uv_scale", json()), jv(d, "uv_scroll", json()), 900, {});
+        auto uv = uvChain(p, jv(d, "uv_scale", json()), jv(d, "uv_scroll", json()), 900, {}, json(), tl.scrollClock);
         const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "DistortionTex"}}, -1400, 900);
         p.texture(s, textureRef(tex["distortion"]));
         p.link(uv.first, uv.second, s, "UVs");
@@ -1440,7 +2138,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         features.push_back("subuv");
         if (meshLike) notes.push_back("mesh flipbook: set Sub Image Size on the Niagara mesh renderer so ParticleSubUV gets the cell");
     } else if (hasTex) {
-        auto uv = uvChain(p, jv(mat, "uv_scale", json()), jv(mat, "uv_scroll", json()), 0, dist, jv(mat, "uv_offset", json()));
+        auto uv = uvChain(p, jv(mat, "uv_scale", json()), jv(mat, "uv_scroll", json()), 0, dist, jv(mat, "uv_offset", json()), tl.scrollClock);
         if (flowBase) {
             // Two BaseTex lookups at uv' - F p0 and uv' - F p1, blended by w (docs/spec/27 §5.2).
             const std::string ua = p.binary("MaterialExpressionSubtract", uv.first, uv.second, fl.o0, "", -1150, -150);
@@ -1533,7 +2231,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
     // ---- erosion
     if (mat.contains("erosion") && tex.contains("erosion")) {
         const json e = mat["erosion"];
-        auto uv = uvChain(p, jv(e, "uv_scale", json()), jv(e, "uv_scroll", json()), 1300, dist);
+        auto uv = uvChain(p, jv(e, "uv_scale", json()), jv(e, "uv_scroll", json()), 1300, dist, json(), tl.scrollClock);
         std::string s, sOut = "R"; // the erosion value: ErosionTex.R, or the blend of two flowed lookups
         if (flowEro) {
             // Two ErosionTex lookups at uv' - F p0 and uv' - F p1; their R blended by w (docs/spec/27 §5.2).
@@ -1559,7 +2257,7 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         // Threshold = Dynamic Parameter Param1 (driven by Niagara from curves.erosion_threshold; standalone: row 1 R
         // of the curves texture, else an Erode parameter) + ErodeOffset (instance preview).
         std::pair<std::string, std::string> thSrc;
-        if (!sa) thSrc = {p.node("MaterialExpressionDynamicParameter", {{"parameter_index", 0}, {"default_value", json{{"linear_color", json::array({0, 0, 0, 0})}}}}, -1200, 1550), "R"};
+        if (!sa) thSrc = {p.node("MaterialExpressionDynamicParameter", {{"parameter_index", 0}, {"default_value", json{{"linear_color", json::array({0, 0, 0, 0})}}}}, -1200, 1550), "Param1"}; // UE 5.9's name of the first output; the import falls back to "R" for 5.8
         else if (!tl.lut1.empty()) thSrc = {tl.lut1, "R"};
         else thSrc = {p.scalar("Erode", 0.0f, -1200, 1550), ""};
         const std::string bias = p.scalar("ErodeOffset", 0.0f, -1200, 1700);
@@ -1657,7 +2355,8 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
         const std::string wp = p.node("MaterialExpressionWorldPosition", json::object(), 200, 2600);
         const std::string op = p.node("MaterialExpressionObjectPositionWS", json::object(), 200, 2700);
         const std::string rel = p.binary("MaterialExpressionSubtract", wp, "", op, "", 350, 2600);
-        const std::string s1 = p.binaryConst("MaterialExpressionSubtract", tl.lut1, "B", 1.0f, 350, 2750);
+        std::string s1 = p.binaryConst("MaterialExpressionSubtract", tl.lut1, "B", 1.0f, 350, 2750);
+        if (sa->sequence) s1 = p.binary("MaterialExpressionMultiply", s1, "", p.scalar("CurveScale", 1.0f, 350, 2900), "", 450, 2750); // 0 = the actor's scale is animated instead
         const std::string off = p.binary("MaterialExpressionMultiply", rel, "", s1, "", 500, 2600);
         p.output(off, "", "MP_WORLD_POSITION_OFFSET");
         features.push_back("scale_over_life");
@@ -1667,6 +2366,9 @@ json effectMaterialPlan(const json& layer, const TextureMetaMap& textures = {}, 
                         "StartTime = world time in seconds when it starts (set it on a dynamic material instance, e.g. from Get Game Time in "
                         "Seconds), Loop 1 repeats every EffectDuration seconds (0 plays once), EffectTime >= 0 replaces the clock (animate it "
                         "in Sequencer)");
+        if (sa->sequence)
+            notes.push_back("Level Sequence parameters: LayerAge >= 0 sets the seconds the UV scroll and flow map have run (-1 = from the clock); "
+                            "CurveScale 0 turns the World Position Offset scale off, for an actor whose scale is animated");
         if (ribbon) {
             notes.push_back("ribbon layer: put the material on the baked ribbon mesh (fx.ribbon / fx.beam 'geometry' output -> out.mesh "
                             "static mesh; see layer.baked_mesh); camera-facing ribbons are baked facing bake_view. It has no VAT World "
@@ -1721,6 +2423,7 @@ json decalMaterialPlan(const json& layer, const TextureMetaMap& textures, const 
     sa.effectDuration = jf(effectMeta, "duration_seconds", 1.0f);
     sa.layerStart = jf(layer, "start_seconds", 0.0f);
     sa.layerDuration = jf(layer, "duration_seconds", 1.0f);
+    sa.sequence = effectMeta.contains("timeline");
     const Timeline tl = standaloneTimeline(p, sa);
 
     // ---- decal UV (TexCoord0 is the decal's projected uv), scaled inside the largest box
@@ -1793,6 +2496,7 @@ json decalMaterialPlan(const json& layer, const TextureMetaMap& textures, const 
         if (pu != 0.0f || pv != 0.0f) {
             const std::string pan = p.node("MaterialExpressionPanner", {{"speed_x", pu}, {"speed_y", pv}}, -1300, 1300);
             p.link(euv, "", pan, "Coordinate");
+            if (!tl.scrollClock.empty()) p.link(tl.scrollClock, "", pan, "Time");
             euv = pan;
         }
         const std::string s = p.node("MaterialExpressionTextureSampleParameter2D", {{"parameter_name", "ErosionTex"}}, -1200, 1300);
@@ -1863,8 +2567,8 @@ json decalMaterialPlan(const json& layer, const TextureMetaMap& textures, const 
     if (!emis.empty()) p.output(emis, "", "MP_EMISSIVE_COLOR");
     p.output(alpha, "", "MP_OPACITY");
 
-    notes.push_back("deferred decal material: place it with a Decal Actor or a Niagara Decal Renderer (see niagara_steps); this script "
-                    "spawns no actors. It plays from the material's clock: StartTime = world time when it appears, Loop 1 repeats every "
+    notes.push_back(std::string("deferred decal material: place it with a Decal Actor or a Niagara Decal Renderer (see niagara_steps); ") +
+                    (sa.sequence ? "the Level Sequence shows it placed" : "this script spawns no actors") + ". It plays from the material's clock: StartTime = world time when it appears, Loop 1 repeats every "
                     "EffectDuration seconds (set 0 for gameplay), EffectTime >= 0 replaces the clock (Niagara: bind it to Engine.System.Age)");
     notes.push_back("receivers need 'Receives Decals' (default on); with Substrate enabled the legacy decal inputs are converted - check the look");
     if (sa.scale) notes.push_back("the footprint scales inside the largest Decal Size (deferred decals cannot use World Position Offset); the texture "
@@ -1989,6 +2693,7 @@ json buildEffectMaterialPlans(const json& effectMeta, const TextureMetaMap& text
         sa.effectDuration = jf(effectMeta, "duration_seconds", 1.0f);
         sa.layerStart = jf(L, "start_seconds", 0.0f);
         sa.layerDuration = jf(L, "duration_seconds", 1.0f);
+        sa.sequence = effectMeta.contains("timeline");
         plans.push_back(effectMaterialPlan(L, textures, &sa));
     }
     return plans;
@@ -2070,6 +2775,7 @@ json buildExportManifest(const std::string& directory, const ProjectSettings& se
             appendRibbonEditorChecks(e["meta"]);
             appendDecalEditorChecks(e["meta"]);
             appendVolumeEditorChecks(e["meta"]);
+            addImpactAssets(e["meta"]); // fx.impact (docs/spec/29-impact.md §5.2)
         }
         list.push_back(std::move(e));
     }
@@ -2084,10 +2790,11 @@ std::string buildUnrealImportScript(const json& manifest) {
          "#\n"
          "# How to run:\n"
          "#   * In the editor: Output Log -> Python, then:  py \"<path to this file>\"\n"
-         "#   * Headless:  UnrealEditor-Cmd <Project.uproject> -ExecutePythonScript=\"<path to this file>\" -unattended -nullrhi\n"
-         "#     (the full editor starts without a window, so the editor subsystems exist and the vertex\n"
-         "#     animation meshes get their build settings; '-run=pythonscript -script=...' also imports\n"
-         "#     everything but cannot apply those settings)\n"
+         "#   * Headless:  UnrealEditor-Cmd <Project.uproject> -run=pythonscript -script=\"<path to this file>\" -unattended -nullrhi\n"
+         "#     (a commandlet: no window, nothing asks). It imports everything; only the build settings of vertex\n"
+         "#     animation (VAT) meshes need the full editor: for those use -ExecutePythonScript=\"<path to this file>\"\n"
+         "#     in place of -run=pythonscript -script=...\n"
+         "#   Stop Play In Editor first: the script does nothing while a play session is running.\n"
          "# The destination content path is ue_content_path from the manifest; override it with the\n"
          "# environment variable VFXTOOL_UE_PATH (e.g. /Game/VFX/MyEffect).\n";
     s += "\"\"\"VFXTool -> Unreal Engine importer.\n\n"
@@ -2121,6 +2828,9 @@ std::string buildUnrealImportScript(const json& manifest) {
             s += "#   " + f.value("kind", std::string("data")) + ": " + p + "\n";
         }
     s += kScriptBody;
+    s += kSequenceScript;
+    s += impactImportScript(); // fx.impact (docs/spec/29-impact.md §5.3)
+    s += kScriptMain;
     return s;
 }
 

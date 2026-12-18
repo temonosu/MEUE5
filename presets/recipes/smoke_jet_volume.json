@@ -367,7 +367,8 @@
       ],
       "comment": "FX_SmokeJet.json: the volume layer (VDB + Heterogeneous Volume placement / timing), its flipbook sprite fallback, the nozzle, post, flash and light.",
       "params": {
-        "name": "SmokeJet"
+        "name": "SmokeJet",
+        "material_target": "both"
       },
       "inputs": {
         "scene": [

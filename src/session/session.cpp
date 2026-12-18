@@ -327,6 +327,17 @@ json Session::summarize(const DataPtr& data) {
         j["lights"] = sc.lights.size();
         const BBox b = sceneRenderBounds(sc);
         if (b.valid()) j["bounds"] = {{"min", tidyArray(&b.min.x, 3)}, {"max", tidyArray(&b.max.x, 3)}};
+        for (const SceneMarker& m : sc.markers) { // fx.marker (docs/spec/28-timeline.md REQ-TL-004)
+            json e = {{"name", m.name}, {"frame", tidy((float)m.frame)}, {"color", tidyArray(&m.color.x, 4)}};
+            if (!m.comment.empty()) e["comment"] = m.comment;
+            j["markers"].push_back(std::move(e));
+        }
+        if (!sc.impact.events.empty()) { // fx.impact (docs/spec/29-impact.md §3.6)
+            json& m = j["impact"];
+            m["active"] = sc.impact.active;
+            for (const SceneImpactEvent& e : sc.impact.events)
+                m["events"].push_back({{"name", e.name}, {"frames_since_impact", tidy((float)e.age)}, {"center", tidyArray(&e.center.x, 3)}, {"hit_stop_frames", tidy(e.stopFrames)}});
+        }
     } else if (data->type() == DataType::Volume) {
         const Volume& v = static_cast<const Volume&>(*data);
         j["resolution"] = json::array({v.nx, v.ny, v.nz});
@@ -592,7 +603,7 @@ json Session::exportAssets(const std::vector<std::string>& nodes, const std::str
 
     ExportSink sink;
     sink.directory = dir.string();
-    json exported = json::array();
+    json exported = json::array(), warnings = json::array();
     for (size_t k = 0; k < targets.size(); ++k) {
         const Node& n = *targets[k];
         const float base = (float)k / (float)targets.size(), span = 1.0f / (float)targets.size();
@@ -606,6 +617,12 @@ json Session::exportAssets(const std::vector<std::string>& nodes, const std::str
         } catch (const CookError& e) {
             throw CommandError("export failed at node '" + e.nodeName + "': " + e.what());
         }
+        // What the export node had to say (a layer it could not resolve, a marker outside the range, too many flashes).
+        if (const NodeStatus* st = eval_.status(n.id))
+            for (const std::string& w : st->warnings) {
+                const json entry = {{"node", n.name}, {"message", w}};
+                if (std::find(warnings.begin(), warnings.end(), entry) == warnings.end()) warnings.push_back(entry); // the status keeps earlier runs
+            }
         for (size_t f = before; f < sink.files.size(); ++f) {
             json e;
             e["node"] = n.name;
@@ -619,6 +636,7 @@ json Session::exportAssets(const std::vector<std::string>& nodes, const std::str
     json result;
     result["directory"] = dir.string();
     result["files"] = std::move(exported);
+    if (!warnings.empty()) result["warnings"] = std::move(warnings);
     try {
         writeExportPackage(dir.string(), graph_.settings, sink.files);
         result["manifest"] = (dir / "export_manifest.json").string();

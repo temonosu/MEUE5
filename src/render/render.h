@@ -30,8 +30,12 @@ struct Camera {
     bool ortho = false;
     float orthoHeight = 2.0f; // visible world height in metres (orthographic)
     float nearZ = 0.01f, farZ = 1000.0f;
+    // Camera shake (fx.impact, docs/spec/29-impact.md §4.1), applied by view() and the renderers' camera basis on top of the
+    // orbit: metres along the camera's right / up / back axes, degrees of pitch (up) / yaw (right) / roll (clockwise).
+    Vec3 shakeOffset{0, 0, 0}, shakeRotation{0, 0, 0};
+    bool shaken() const { return shakeOffset.x != 0 || shakeOffset.y != 0 || shakeOffset.z != 0 || shakeRotation.x != 0 || shakeRotation.y != 0 || shakeRotation.z != 0; }
 
-    Vec3 position() const;
+    Vec3 position() const; // of the orbit, without the shake
     Mat4 view() const;
     Mat4 projection(float aspect) const; // aspect = width / height
     // Returns `base` re-targeted and re-distanced (or re-sized when ortho) so that `bounds` fills the
@@ -208,7 +212,7 @@ struct SceneRenderOptions {
     Camera camera;
     bool autoFrame = true;   // frame the scene bounds (keeps yaw / pitch / fov / projection)
     int supersample = 1;     // 1 or 2
-    bool applyPost = true;   // exposure, bloom and tone mapping from Scene::post
+    bool applyPost = true;   // exposure, bloom and tone mapping from Scene::post; shake and screen effects from Scene::impact
     bool showGrid = false;   // viewport helper: 1 m ground grid and axes
     bool overrideBackground = false; // true: `background` replaces the scene's environment background
     Vec4 background{0, 0, 0, 0};

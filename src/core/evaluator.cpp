@@ -182,6 +182,9 @@ const Evaluator::Analysis& Evaluator::analyse(NodeId id, int depth) {
     if (!n || depth > 4096) return analysis_[id] = a;
     Hasher h;
     h.str(n->def->name).i32(n->bypass ? 1 : 0);
+    // Scenes carry node names (the layer's own and those of its sources): equal nodes with other names are not the same.
+    const bool named = !n->def->outputs.empty() && n->def->outputs[0].type == DataType::Scene;
+    if (named) h.str(n->name);
     bool exprTime = false, baseTime = false;
     std::vector<ParamInfo> pinfo(n->sub ? n->params.size() : 0);
     for (size_t k = 0; k < n->params.size(); ++k) {
@@ -226,6 +229,7 @@ const Evaluator::Analysis& Evaluator::analyse(NodeId id, int depth) {
         for (const Link& l : ls) {
             const Analysis up = analyse(l.node, depth + 1);
             h.u64(up.sig).i32(l.output);
+            if (const Node* src = named ? graph_->find(l.node) : nullptr) h.str(src->name);
             inputTime = inputTime || up.timeDependent;
             a.iter = a.iter || up.iter;
             a.fb = a.fb || up.fb;

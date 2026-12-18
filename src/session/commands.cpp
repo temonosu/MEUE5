@@ -1056,7 +1056,7 @@ std::vector<CommandDef> buildCommands() {
     add("export_assets", "Export assets for Unreal Engine",
         "Runs the export nodes (out.texture, out.flipbook, out.mesh, out.vat, out.vectorfield, out.pointcache; all of them when 'nodes' is "
         "omitted), writing the files plus export_manifest.json and import_to_unreal.py into the export directory. Returns the written "
-        "files and how to import them into UE5.",
+        "files, what the export nodes warn about ('warnings', only when there is something) and how to import them into UE5.",
         schema({{"nodes", sArr(nodeRef, "Export nodes to run (default: every out.* node).")}, {"directory", sStr("Target directory (default: the project's export_dir).")},
                 {"frame", frameRef}}),
         false, false, true, cmdExportAssets);

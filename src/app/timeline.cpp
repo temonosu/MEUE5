@@ -153,6 +153,25 @@ void App::drawTimeline() {
             const bool major = k % 5 == 0;
             dl->AddLine(ImVec2(x, b.y - (major ? 5.0f : 3.0f)), ImVec2(x, b.y), IM_COL32(255, 255, 255, major ? 60 : 30));
         }
+        // fx.marker marks of the displayed scene (docs/spec/28-timeline.md REQ-TL-004); hovering one shows its name
+        if (view_.data && view_.data->type() == DataType::Scene && width > 0) {
+            const bool hovered = ImGui::IsItemHovered() && !ImGui::IsItemActive();
+            const float mx = ImGui::GetIO().MousePos.x;
+            std::string tip;
+            for (const SceneMarker& m : static_cast<const Scene&>(*view_.data).markers) {
+                if (!(m.frame >= f0 && m.frame <= f1)) continue;
+                const float x = a.x + 6 + (float)(width * (m.frame - f0) / (double)span);
+                const ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(saturate(m.color.x), saturate(m.color.y), saturate(m.color.z), 1));
+                dl->AddLine(ImVec2(x, a.y), ImVec2(x, b.y), col, 1.5f);
+                dl->AddTriangleFilled(ImVec2(x - 4, a.y), ImVec2(x + 4, a.y), ImVec2(x, a.y + 5), col);
+                if (hovered && std::abs(mx - x) <= 4.0f) {
+                    char line[64];
+                    std::snprintf(line, sizeof(line), "  frame %g", m.frame);
+                    tip += (tip.empty() ? "" : "\n") + m.name + line + (m.comment.empty() ? "" : "\n  " + m.comment);
+                }
+            }
+            if (!tip.empty()) ImGui::SetTooltip("%s", tip.c_str());
+        }
     }
     ImGui::SameLine();
     ImGui::TextDisabled("frame");

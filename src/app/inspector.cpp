@@ -149,6 +149,16 @@ void sceneTab(const Scene& sc) {
         }
         ImGui::TreePop();
     }
+    if (!sc.markers.empty() && ImGui::TreeNodeEx("Markers", ImGuiTreeNodeFlags_DefaultOpen)) { // fx.marker (docs/spec/28-timeline.md)
+        for (const SceneMarker& m : sc.markers) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(m.color.x, m.color.y, m.color.z, 1));
+            ImGui::Bullet();
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            ImGui::Text("%s  frame %g%s%s", m.name.c_str(), m.frame, m.comment.empty() ? "" : "  ", m.comment.c_str());
+        }
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNodeEx("Environment", sc.hasEnvironment ? ImGuiTreeNodeFlags_DefaultOpen : 0, "Environment%s", sc.hasEnvironment ? "" : " (defaults)")) {
         const SceneEnvironment& e = sc.environment;
         ImGui::BulletText("background (%.3f, %.3f, %.3f, %.2f)", e.background.x, e.background.y, e.background.z, e.background.w);
@@ -162,6 +172,18 @@ void sceneTab(const Scene& sc) {
         ImGui::BulletText("exposure %.2f  tonemap %s", p.exposure, tonemaps[(size_t)p.tonemap % 3]);
         if (p.bloomIntensity > 0) ImGui::BulletText("bloom %.2f  threshold %.2f  radius %.3f", p.bloomIntensity, p.bloomThreshold, p.bloomRadius);
         else ImGui::BulletText("bloom off");
+        ImGui::TreePop();
+    }
+    if (!sc.impact.events.empty() && ImGui::TreeNodeEx("Impact", ImGuiTreeNodeFlags_DefaultOpen, "Impact%s", sc.impact.active ? "" : " (not active at this frame)")) {
+        const SceneImpact& m = sc.impact;
+        for (const SceneImpactEvent& e : m.events)
+            ImGui::BulletText("%s  %s%.4g frames  at (%.2f, %.2f, %.2f)", e.name.c_str(), e.age < 0 ? "in " : "+", std::abs(e.age), e.center.x, e.center.y, e.center.z);
+        if (m.active) {
+            ImGui::BulletText("shake (%.3f, %.3f, %.3f) m  (%.2f, %.2f, %.2f) deg  fov %+.2f", m.shakeOffset.x, m.shakeOffset.y, m.shakeOffset.z, m.shakeRotation.x, m.shakeRotation.y,
+                              m.shakeRotation.z, m.fovDelta);
+            ImGui::BulletText("impact frame %.2f%s  flash %.2f  blur %.3f  chromatic %.3f  lines %.2f", m.frameAmount, m.frameInvert > 0.5f ? " (inverted)" : "", m.flash.w, m.radialBlur, m.chromatic,
+                              m.speedLines);
+        }
         ImGui::TreePop();
     }
 }

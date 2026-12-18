@@ -1,6 +1,10 @@
 // fx.light, fx.merge, fx.transform, fx.timeshift, fx.scene — lights, combining / timing layers and the
 // environment + post-process of a complete effect. Spec: docs/spec/19-effect-preview.md §3 (REQ-FX-023..027)
+#include "core/impact.h"
+#include "core/timeline.h"
 #include "nodes/fx/fx_common.h"
+
+#include <set>
 
 namespace vfx {
 namespace {
@@ -54,11 +58,15 @@ VFX_REGISTER_NODE(makeLight);
 void cookMerge(CookContext& ctx) {
     auto out = fx::emptyScene();
     const int n = ctx.inputCount(0);
+    int withHits = 0;
     for (int k = 0; k < n; ++k) {
         ScenePtr s = ctx.scene(0, k);
         if (!s) continue;
         out->items.insert(out->items.end(), s->items.begin(), s->items.end());
         out->lights.insert(out->lights.end(), s->lights.begin(), s->lights.end());
+        withHits += !s->impact.events.empty();
+        addImpactEvents(out->impact.events, s->impact.events); // fx.impact of every input (docs/spec/29-impact.md §3.3)
+        appendMarkers(out->markers, s->markers); // fx.marker (docs/spec/28-timeline.md REQ-TL-002)
         if (s->hasEnvironment && !out->hasEnvironment) {
             out->environment = s->environment;
             out->post = s->post;
@@ -66,6 +74,9 @@ void cookMerge(CookContext& ctx) {
             out->hasEnvironment = true;
         }
     }
+    if (withHits > 0) out->impact = evaluateImpactEvents(out->impact.events, ctx.fps());
+    if (withHits > 1) // each input alone has been checked by its own nodes
+        if (const std::string w = impactFlashWarning(impactFlashesPerSecond(out->impact.events, ctx.fps())); !w.empty()) ctx.warn(w);
     ctx.setOutput(out);
 }
 
@@ -98,6 +109,8 @@ void cookTransform(CookContext& ctx) {
         if (length(dir) > 0.5f) l.direction = dir;
         if (std::isfinite(us) && us > 0) l.radius *= us;
     }
+    out->impact.center = M.transformPoint(out->impact.center); // fx.impact: the hit moves with the effect
+    for (SceneImpactEvent& e : out->impact.events) e.center = M.transformPoint(e.center);
     ctx.setOutput(out);
 }
 
@@ -122,26 +135,106 @@ NodeTypeDef makeTransform() {
 VFX_REGISTER_NODE(makeTransform);
 
 // ------------------------------------------------------------------ fx.timeshift
+TimeShiftMap timeShiftMap(const CookContext& ctx, double lo, double hi) {
+    TimeShiftMap map;
+    map.start = ctx.frameStart();
+    map.delay = ctx.params().d("delay");
+    map.speed = ctx.params().d("speed");
+    map.range = ctx.menuIs("mode", "loop") ? TimeShiftMap::Range::Loop : ctx.menuIs("mode", "none") ? TimeShiftMap::Range::None : TimeShiftMap::Range::Clamp;
+    map.lo = lo;
+    map.hi = hi;
+    map.outFirst = ctx.frameStart();
+    map.outLast = ctx.frameEnd();
+    return map;
+}
+
+// Markers of `in` on the output timeline (docs/spec/28-timeline.md §3.2); `in` itself when it has none.
+ScenePtr withShiftedMarkers(CookContext& ctx, const ScenePtr& in, const TimeShiftMap& map) {
+    if (in->markers.empty()) return in;
+    auto out = std::make_shared<Scene>(*in);
+    out->markers = shiftMarkers(in->markers, map);
+    if (map.speed == 0) ctx.warn("speed 0 freezes the input, so its markers are never reached and are dropped; add fx.marker after this node");
+    return out;
+}
+
+// Whether an fx.marker or fx.impact can lie upstream of `node`: follows the links, into containers and out of the one the node
+// is in. Says yes too often (a switch, a node inside a container that does not reach its output) but never no by mistake.
+bool markersUpstream(const Node& node) {
+    std::set<const Node*> seen;
+    std::vector<const Node*> todo;
+    auto add = [&](const Node* n) {
+        if (n && seen.insert(n).second) todo.push_back(n);
+    };
+    auto addLinks = [&](const Node& n, size_t port) {
+        for (const Link& l : n.inputs[port]) add(n.graph->find(l.node));
+    };
+    for (size_t p = 0; p < node.inputs.size(); ++p) addLinks(node, p);
+    while (!todo.empty()) {
+        const Node& n = *todo.back();
+        todo.pop_back();
+        if (!n.bypass && (n.def->name == "fx.marker" || n.def->name == "fx.impact")) return true;
+        for (size_t p = 0; p < n.inputs.size(); ++p) addLinks(n, p);
+        if (n.sub)
+            for (const auto& inner : n.sub->nodes()) add(inner.get());
+        if (const Node* box = n.graph->owner()) // an interface input stands for what is connected to the container
+            for (size_t p = 0; p < box->inputPorts.size() && p < box->inputs.size(); ++p) {
+                if (box->inputPorts[p] != n.id) continue;
+                addLinks(*box, p);
+                if (box->baseDef->name != "flow.subnet") // a loop may feed its last result back in
+                    for (const NodeId id : box->outputPorts) add(n.graph->find(id));
+            }
+    }
+    return false;
+}
+
+// The markers an empty frame of a clip carries, like every other frame: those of the nearest frame of the range. The input is
+// asked only when it can have any, and its errors stay there: this frame shows nothing of it.
+std::vector<SceneMarker> clippedMarkers(CookContext& ctx, double nearest, const TimeShiftMap& map) {
+    if (!markersUpstream(ctx.node())) return {};
+    try {
+        return withShiftedMarkers(ctx, ctx.sceneAt(0, nearest), map)->markers;
+    } catch (const CookError& e) {
+        if (ctx.cancelled()) throw;
+        ctx.warn("the markers of the input are missing here: it fails at frame " + std::to_string((int)std::lround(nearest)) + " (" + e.nodeName + ": " + e.what() + ")");
+        return {};
+    }
+}
+
 void cookTimeShift(CookContext& ctx) {
     const double F = ctx.frame(), start = ctx.frameStart();
     double f = start + (F - start - ctx.params().d("delay")) * ctx.params().d("speed");
     const double a = ctx.params().d("range_start"), b = ctx.params().d("range_end");
     const double lo = std::min(a, b), hi = std::max(a, b);
+    const TimeShiftMap map = timeShiftMap(ctx, lo, hi);
+    double at = f; // input time that keeps running while the range holds the picture (fx.impact)
     if (ctx.menuIs("mode", "loop")) {
         const double len = hi - lo + 1.0; // inclusive range of frames
         double r = std::fmod(f - lo, len);
         if (r < 0) r += len;
-        f = lo + r;
+        at = f = lo + r;
     } else if (ctx.menuIs("mode", "hold")) {
         f = std::clamp(f, lo, hi);
     } else if (ctx.menuIs("mode", "clip")) {
         if (f < lo - 1e-9 || f > hi + 1e-9) {
-            ctx.setOutput(fx::emptyScene());
+            auto empty = fx::emptyScene();
+            empty->markers = clippedMarkers(ctx, f < lo ? lo : hi, map);
+            ctx.setOutput(empty);
             return;
         }
     }
     if (ctx.b("integer_frames")) f = std::round(f);
-    ctx.setOutput(ctx.sceneAt(0, f));
+    ScenePtr in = ctx.sceneAt(0, f);
+    if (!in->impact.events.empty()) { // fx.impact keeps its durations in output time at any speed (docs/spec/29-impact.md §3.3)
+        auto s = std::make_shared<Scene>(*in);
+        const std::vector<SceneImpactEvent>& hits = in->impact.events;
+        s->impact = evaluateImpactEvents(shiftImpactEvents(hits, map, F, f, at), ctx.fps());
+        if (map.speed != 1 || map.range == TimeShiftMap::Range::Loop) { // hits closer together than the input's own nodes have checked
+            const double rate = impactFlashesPerSecond(shiftImpactEvents(hits, map, F, f, at, 2.0 * ctx.fps()), ctx.fps());
+            if (const std::string w = impactFlashWarning(rate); !w.empty()) ctx.warn(w);
+        }
+        in = s;
+    }
+    ctx.setOutput(withShiftedMarkers(ctx, in, map));
 }
 
 NodeTypeDef makeTimeShift() {

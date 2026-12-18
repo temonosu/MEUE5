@@ -402,8 +402,13 @@ TEST_CASE("REQ-DECAL-031: decal material plan") {
 TEST_CASE("REQ-DECAL-032: import script builds the decal material and records the placement") {
     const DecalExport x = exportDecal("decal_script", true);
     const std::string py = buildUnrealImportScript(x.manifest);
-    CHECK_FALSE(contains(py, "spawn_actor"));
+    // The only actors it spawns are the temporary ones of the Level Sequence, destroyed at once (docs/spec/28-timeline.md §6):
+    // the placement in a level stays with the user.
     CHECK_FALSE(contains(py, "SpawnActor"));
+    size_t spawns = 0;
+    for (size_t p = py.find("spawn_actor_from_"); p != std::string::npos; p = py.find("spawn_actor_from_", p + 1)) ++spawns;
+    CHECK(spawns == 1);
+    CHECK(contains(py, "self.actors.destroy_actor(actor)"));
     CHECK(contains(py, "decal_placements"));
     if (!havePython()) {
         MESSAGE("python3 not found: skipping the stub run");

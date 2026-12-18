@@ -4,12 +4,15 @@
 // Spec: docs/spec/19-effect-preview.md §5 (REQ-FX-030, 031)
 #include "core/image_io.h"
 #include "nodes/fx/fx_common.h"
+#include "nodes/fx/fx_impact_export.h"
 #include "nodes/fx/fx_ribbon_export.h"
+#include "nodes/fx/fx_timeline_export.h"
 #include "nodes/fx/fx_volume_export.h"
 
 #include <cctype>
 #include <filesystem>
 #include <map>
+#include <memory>
 
 namespace vfx {
 namespace {
@@ -453,6 +456,9 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     int nFrames = 0;
     std::map<std::string, bool> dupItems, dupLights; // names seen more than once in one frame (warned once)
     fxvol::VolumeLayerExporter volumes(ctx, sink, fxName, start, step); // fx.volume layers (docs/spec/26 §5)
+    fxexp::ImpactExporter impact(start, end, step, fps); // fx.impact (docs/spec/29-impact.md §5.1)
+    std::unique_ptr<fxtl::TimelineExporter> timeline; // docs/spec/28-timeline.md
+    if (!ctx.menuIs("timeline", "off")) timeline = std::make_unique<fxtl::TimelineExporter>(ctx, sink, fxName, start, end, step, ctx.menuIs("timeline", "sequence"));
     // Several items (or lights) with the same name in one frame are different layers: the n-th one is
     // "<name>_<n>", so every layer keeps one sample per frame (REQ-FX-030).
     auto occurrenceKey = [](std::map<std::string, int>& seen, const std::string& base, std::map<std::string, bool>& dup) {
@@ -467,9 +473,12 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         ScenePtr s = ctx.sceneAt(0, f);
         if (!firstScene || (!firstScene->hasEnvironment && s->hasEnvironment)) firstScene = s;
         const int fi = (int)std::lround(f);
+        impact.frame(*s, f);
+        if (timeline) timeline->frame(*s, f, nFrames);
         std::map<std::string, int> seenItems, seenLights;
         for (const SceneItem& it : s->items) {
             const std::string key = occurrenceKey(seenItems, it.name.empty() ? std::string("layer") : it.name, dupItems);
+            if (timeline) timeline->item(key, it, f, nFrames);
             if (it.kind == SceneItemKind::Volume) {
                 volumes.sample(key, it, f, nFrames, fi);
                 continue;
@@ -487,6 +496,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
         }
         for (const SceneLight& l : s->lights) {
             const std::string key = occurrenceKey(seenLights, l.name.empty() ? std::string("light") : l.name, dupLights);
+            if (timeline) timeline->light(key, l, f, nFrames);
             auto found = lightIndex.find(key);
             if (found == lightIndex.end()) {
                 found = lightIndex.emplace(key, lights.size()).first;
@@ -529,6 +539,7 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
                 layers.push_back(std::move(L));
             }
             sampleItem(layers[found->second], fs.item, fs.frame);
+            if (timeline) timeline->item(fs.layer, fs.item, fs.f, fs.si);
         }
     }
 
@@ -694,7 +705,10 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     }
     fx["layers"] = jl;
     fx["lights"] = jlights;
-    const std::vector<std::string> steps = niagaraSteps(fxName, metaLayers, metaLights, fps);
+    if (json hit = impact.finish(ctx, fxName); !hit.is_null()) fx["impact"] = std::move(hit);
+    std::vector<std::string> steps = niagaraSteps(fxName, metaLayers, metaLights, fps);
+    if (fx.contains("impact") && fx["impact"].contains("gameplay_steps")) // a hit stop without other effects
+        for (const json& s : fx["impact"]["gameplay_steps"]) steps.push_back(s.get<std::string>());
     fx["niagara_steps"] = steps;
 
     const std::string file = "FX_" + fxName + ".json";
@@ -711,6 +725,9 @@ void exportEffect(CookContext& ctx, ExportSink& sink) {
     meta["layers"] = metaLayers;
     meta["lights"] = metaLights;
     meta["niagara_steps"] = steps;
+    if (fx.contains("impact")) meta["impact"] = fx["impact"];
+    if (timeline)
+        if (json t = timeline->finish(fx); !t.is_null()) meta["timeline"] = std::move(t);
     sink.add(path, "effect", meta);
     if (sink.progress) sink.progress(1.0f, "effect " + fxName + " written");
 }
@@ -725,7 +742,8 @@ NodeTypeDef makeOutEffect() {
         "the asset names the other out.* nodes export, curves sampled per frame and material parameters) and adds it to the export "
         "manifest; the generated Unreal import script builds one material per layer and prints how to assemble the Niagara system. "
         "material_target = standalone / both also makes particle-free materials for meshes and planes. fx.decal layers get a "
-        "Deferred Decal material, their placement (decal{}: Unreal rotator, Decal Size, Sort Order) and a curves texture.";
+        "Deferred Decal material, their placement (decal{}: Unreal rotator, Decal Size, Sort Order) and a curves texture. "
+        "timeline = sequence also makes a Level Sequence LS_<name> to scrub the effect in Sequencer, with the fx.marker marks.";
     d.inputs = {sceneIn()};
     d.outputs = {sceneOut()};
     d.params = {
@@ -737,6 +755,10 @@ NodeTypeDef makeOutEffect() {
             .tip("UE materials the import script makes per layer: particles = M_FX_<name>_<layer> for Niagara (ParticleSubUV, "
                  "ParticleColor, Dynamic Parameter); standalone = M_FX_<name>_<layer>_Standalone that plays on any mesh or plane "
                  "from its own clock, with the over-life curves baked into T_FX_<name>_<layer>_Curves.exr; both."),
+        P::Menu("timeline", {"sequence", "files", "off"}, 0)
+            .tip("When everything happens. sequence = the timeline files plus a Level Sequence LS_<name> built by the import script "
+                 "(layers with standalone materials, decals, lights, camera, fx.marker marks; scrub it in Sequencer); files = only "
+                 "FX_<name>_Timeline.json / .csv / .svg (chart); off = neither."),
     };
     d.cook = [](CookContext& ctx) { ctx.setOutput(ctx.input(0)); };
     d.exportFn = exportEffect;

@@ -19,6 +19,7 @@
 // Every tile is owned by one task, so the result is bit-identical for any thread count.
 #include "core/parallel.h"
 #include "core/ribbon.h"
+#include "render/impact_post.h"
 #include "render/render.h"
 #include "render/render_internal.h"
 #include "render/scene_decal.h"
@@ -363,6 +364,7 @@ void SceneRenderer::setupView() {
         }
     }
     cam.farZ = std::max(cam.farZ, cam.distance + s_.environment.groundSize * 2.0f);
+    applyImpactCamera(cam, s_, o_); // fx.impact: shake and fov punch (docs/spec/29-impact.md §4.1)
     camera_ = cam;
     ortho_ = cam.ortho;
     vp_ = cam.projection(aspect) * cam.view();
@@ -1248,6 +1250,7 @@ std::shared_ptr<Image> SceneRenderer::run() {
 
     const auto t3 = Clock::now();
     auto img = resolveAndPost();
+    applyImpactPost(*img, s_, o_, vp_); // fx.impact screen effects (docs/spec/29-impact.md §4.2)
     if (o_.stats) {
         SceneRenderStats& st = *o_.stats;
         st.setupMs = setupMs;

@@ -180,6 +180,7 @@ struct SceneItem {
     float aspect = 1.0f;    // sprite height / width (Camera, Horizontal) or width / length (Velocity)
     int sortPriority = 0;   // translucent items with a higher priority draw later (on top)
     float life = -1.0f;     // export only: normalised layer life at this frame (-1 = not a timed layer)
+    float age = 0.0f;       // export only: seconds since the layer's start_frame, in the layer's own (time-shifted) time
     // Ribbons: polylines with P, width (full width, m), ribbonu, Cd, Alpha, N, side, twist (degrees).
     RibbonFacing ribbonFacing = RibbonFacing::Camera;
     SceneRibbonInfo ribbon; // export only
@@ -241,12 +242,78 @@ struct SceneCamera {
     float yaw = 30.0f, pitch = 12.0f, distance = 6.0f, fovY = 40.0f;
 };
 
+// A named time of the effect ("fire", "impact") set by fx.marker, in frames of the scene's own timeline (fx.timeshift and
+// fx.impact remap it). Every frame's scene carries all markers. Spec: docs/spec/28-timeline.md
+struct SceneMarker {
+    std::string name;
+    double frame = 0;
+    Vec4 color{1.0f, 0.6f, 0.1f, 1.0f};
+    std::string comment;
+};
+
+// One hit set by fx.impact: its settings (fx.impact `strength` already applied) and the time since it. The state of every
+// frame is a pure function of this (core/impact.h), so a later fx.impact can keep an earlier hit running through its own
+// hit stop, and out.effect can export the settings. Durations are in frames. Spec: docs/spec/29-impact.md §3.4
+struct SceneImpactEvent {
+    std::string name;             // the fx.impact node
+    double age = 0;               // output frames since the impact at the cooked frame (negative = still to come)
+    bool still = false;           // the age stands still with the picture (fx.timeshift speed 0)
+    Vec3 center{0, 0, 0};         // world position of the hit
+    // hit stop (already applied to the scene's time; kept for the export)
+    float stopDelay = 0, stopFrames = 0, stopSpeed = 0; // start after the impact (negative: before it, played backwards), frames added to the timeline (0 = none), speed
+    // camera
+    float shakeOffset = 0, shakeRotation = 0; // metres, degrees at the impact
+    float shakeFrequency = 12, shakeDuration = 0, shakeDecay = 2; // Hz, frames, exponent of the fade
+    int shakeSeed = 0;
+    float fovPunch = 0, fovDuration = 0, fovDecay = 2;
+    // impact frames
+    int frameCount = 0, frameHold = 1; // images, output frames each one stays
+    float frameAmount = 0, frameThreshold = 0.5f;
+    bool frameAlternate = true, frameInvertFirst = false;
+    Vec3 frameDark{0, 0, 0}, frameLight{1, 1, 1};
+    // screen effects: value at the start, duration and exponent of the fade. Flash, blur and chroma start after the impact frames
+    Vec3 flashColor{1, 1, 1};
+    float flashAmount = 0, flashDuration = 0, flashDecay = 2, flashFalloff = 0;
+    float blurAmount = 0, blurDuration = 0, blurDecay = 2;
+    float chromaAmount = 0, chromaDuration = 0, chromaDecay = 2;
+    float linesAmount = 0, linesDuration = 0, linesDecay = 1;
+    float lineDensity = 120, lineInner = 0.35f;
+    Vec3 lineColor{1, 1, 1};
+};
+
+// Camera and full-screen state of the impacts at the cooked frame, set by fx.impact. Inactive (the default) leaves the
+// render bit-identical. Spec: docs/spec/29-impact.md §4
+struct SceneImpact {
+    bool active = false;
+    Vec3 center{0, 0, 0};         // world position the screen effects radiate from
+    Vec3 shakeOffset{0, 0, 0};    // metres in camera space (right, up, back)
+    Vec3 shakeRotation{0, 0, 0};  // degrees: pitch (up), yaw (right), roll (clockwise)
+    float fovDelta = 0;           // degrees added to the vertical field of view (negative = punch in)
+    float frameAmount = 0;        // impact frame: 0 = off, 1 = fully two-tone
+    float frameThreshold = 0.5f;  // display brightness that splits dark from light
+    float frameInvert = 0;        // 1 = dark and light swapped
+    Vec3 frameDark{0, 0, 0}, frameLight{1, 1, 1};
+    Vec4 flash{1, 1, 1, 0};       // rgb, a = amount
+    float flashFalloff = 0;       // 0 = even over the picture, 1 = light from the centre that fades outwards
+    float radialBlur = 0;         // blur length as a fraction of the distance to the centre
+    float chromatic = 0;          // red / blue offset as a fraction of the distance to the centre
+    float speedLines = 0;         // opacity of the radial lines
+    float lineDensity = 120;      // lines around the centre
+    float lineInner = 0.35f;      // zone without lines, 1 = half the picture (elliptical)
+    float lineSeed = 0;           // changes the pattern (stepped over time)
+    Vec3 lineColor{1, 1, 1};
+    std::vector<SceneImpactEvent> events; // every fx.impact upstream, whether or not it is active at this frame
+};
+
 class Scene final : public Data {
 public:
     DataType type() const override { return DataType::Scene; }
     size_t memoryUsage() const override {
         // Geometry and textures are shared with the nodes that made them; count the scene's own storage.
-        return sizeof(*this) + items.capacity() * sizeof(SceneItem) + lights.capacity() * sizeof(SceneLight);
+        size_t n = sizeof(*this) + items.capacity() * sizeof(SceneItem) + lights.capacity() * sizeof(SceneLight) +
+                   markers.capacity() * sizeof(SceneMarker) + impact.events.capacity() * sizeof(SceneImpactEvent);
+        for (const SceneMarker& m : markers) n += m.name.capacity() + m.comment.capacity();
+        return n;
     }
 
     std::vector<SceneItem> items;
@@ -254,6 +321,8 @@ public:
     SceneEnvironment environment;
     ScenePost post;
     SceneCamera camera;
+    std::vector<SceneMarker> markers; // fx.marker, in the order they were added
+    SceneImpact impact;               // fx.impact
     bool hasEnvironment = false; // set by fx.scene; merges keep the environment / post / camera of the first input that has one
 };
 

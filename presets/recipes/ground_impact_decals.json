@@ -892,7 +892,8 @@
       ],
       "comment": "FX_GroundImpact.json: three Deferred Decal materials (placement and Niagara Decal Renderer steps in niagara_steps), the flash and the light.",
       "params": {
-        "name": "GroundImpact"
+        "name": "GroundImpact",
+        "material_target": "both"
       },
       "inputs": {
         "scene": [

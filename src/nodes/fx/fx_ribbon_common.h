@@ -173,6 +173,7 @@ inline void finishRibbons(CookContext& ctx, std::vector<RibbonPath>& paths, cons
     item.kind = SceneItemKind::Ribbons;
     item.geometry = g;
     item.life = lt.t;
+    item.age = lt.age;
     item.sortPriority = ctx.i("sort_priority");
     if (src.forceSide || ctx.menuIs("facing", "side")) item.ribbonFacing = RibbonFacing::Side;
     else if (ctx.menuIs("facing", "normal") || ctx.menuIs("facing", "horizontal")) item.ribbonFacing = RibbonFacing::Normal;

@@ -20,7 +20,15 @@ Vec3 Camera::position() const {
     return target + orbitDir(yaw, pitch) * d;
 }
 
-Mat4 Camera::view() const { return Mat4::lookAt(position(), target, Vec3(0, 1, 0)); }
+Mat4 Camera::view() const {
+    if (!shaken()) return Mat4::lookAt(position(), target, Vec3(0, 1, 0));
+    const CameraBasis b = cameraBasis(*this);
+    Mat4 r;
+    r.at(0, 0) = b.right.x; r.at(0, 1) = b.right.y; r.at(0, 2) = b.right.z; r.at(0, 3) = -dot(b.right, b.pos);
+    r.at(1, 0) = b.up.x; r.at(1, 1) = b.up.y; r.at(1, 2) = b.up.z; r.at(1, 3) = -dot(b.up, b.pos);
+    r.at(2, 0) = -b.fwd.x; r.at(2, 1) = -b.fwd.y; r.at(2, 2) = -b.fwd.z; r.at(2, 3) = dot(b.fwd, b.pos);
+    return r;
+}
 
 Mat4 Camera::projection(float aspect) const {
     if (!(aspect > 0) || !std::isfinite(aspect)) aspect = 1.0f;
@@ -41,6 +49,16 @@ CameraBasis cameraBasis(const Camera& cam) {
     b.right = normalize(cross(b.fwd, Vec3(0, 1, 0)));
     if (length(b.right) < 1e-6f) b.right = normalize(cross(b.fwd, Vec3(0, 0, 1)));
     b.up = cross(b.right, b.fwd);
+    if (cam.shaken()) {
+        // Unreal's rotator (pitch, yaw, roll about the camera's own forward / right / up axes), so a baked shake matches exactly.
+        const Vec3 f = b.fwd, r = b.right, u = b.up;
+        b.pos = b.pos + r * cam.shakeOffset.x + u * cam.shakeOffset.y - f * cam.shakeOffset.z;
+        const Vec3 a = cam.shakeRotation * kDegToRad;
+        const float sp = std::sin(a.x), cp = std::cos(a.x), sy = std::sin(a.y), cy = std::cos(a.y), sr = std::sin(a.z), cr = std::cos(a.z);
+        b.fwd = normalize(f * (cp * cy) + r * (cp * sy) + u * sp);
+        b.right = normalize(f * (sr * sp * cy - cr * sy) + r * (sr * sp * sy + cr * cy) - u * (sr * cp));
+        b.up = cross(b.right, b.fwd);
+    }
     return b;
 }
 

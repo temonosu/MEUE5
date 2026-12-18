@@ -27,6 +27,7 @@ void cookParticles(CookContext& ctx) {
     item.name = ctx.node().name;
     item.layerType = "particles";
     item.life = lt.t;
+    item.age = lt.age;
     SceneMaterial& m = item.material;
     m.blend = fx::blendFromMenu(ctx);
     m.lit = ctx.b("lit");

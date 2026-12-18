@@ -677,7 +677,8 @@
       ],
       "comment": "FX_LaserBeam.json: Dynamic Beam emitter steps (Beam Start / End in UE cm) and the materials.",
       "params": {
-        "name": "LaserBeam"
+        "name": "LaserBeam",
+        "material_target": "both"
       },
       "inputs": {
         "scene": [

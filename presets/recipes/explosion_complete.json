@@ -1191,7 +1191,8 @@
       ],
       "comment": "FX_Explosion.json + one material per layer in the UE import script.",
       "params": {
-        "name": "Explosion"
+        "name": "Explosion",
+        "material_target": "both"
       },
       "inputs": {
         "scene": [

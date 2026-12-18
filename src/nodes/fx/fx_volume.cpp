@@ -71,6 +71,7 @@ void cookVolume(CookContext& ctx) {
     item.layerType = "volume";
     item.kind = SceneItemKind::Volume;
     item.life = lt.t;
+    item.age = lt.age;
     item.material.blend = SceneBlend::Premultiplied; // summaries only: volumes composite as premultiplied radiance
 
     // Placement (§3.3): T(translate + pivot) R S T(-pivot); identity keeps the volume where it was simulated.

@@ -21,6 +21,7 @@ void cookDecal(CookContext& ctx) {
     item.layerType = "decal";
     item.kind = SceneItemKind::Decal;
     item.life = lt.t;
+    item.age = lt.age;
     SceneMaterial& m = item.material;
     m.blend = SceneBlend::Alpha; // DBuffer blend (BLEND_Translucent decal); the renderer does not use it
     m.lit = true;

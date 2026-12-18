@@ -655,7 +655,12 @@ void App::actionExport() {
         CommandResult r;
         if (run("export_assets", {{"directory", path}}, &r)) {
             const size_t files = r.data.contains("files") ? r.data["files"].size() : 0;
-            status("Exported " + std::to_string(files) + " file(s) to " + path);
+            std::string note;
+            if (r.data.contains("warnings") && !r.data["warnings"].empty()) { // the nodes show them too
+                const json& w = r.data["warnings"];
+                note = " - " + std::to_string(w.size()) + " warning(s), e.g. " + w[0].value("node", std::string()) + ": " + w[0].value("message", std::string());
+            }
+            status("Exported " + std::to_string(files) + " file(s) to " + path + note);
         }
     });
 }

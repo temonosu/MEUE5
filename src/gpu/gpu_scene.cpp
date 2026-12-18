@@ -23,6 +23,7 @@
 #include "core/parallel.h"
 #include "core/ribbon.h"
 #include "core/scene.h"
+#include "render/impact_post.h"
 #include "render/render_internal.h"
 #include "render/scene_decal.h"
 
@@ -792,6 +793,7 @@ void SceneGl::setupView() {
         }
     }
     cam.farZ = std::max(cam.farZ, cam.distance + s_.environment.groundSize * 2.0f);
+    applyImpactCamera(cam, s_, o_); // fx.impact: shake and fov punch (docs/spec/29-impact.md §4.1)
     camera_ = cam;
     ortho_ = cam.ortho;
     vp_ = cam.projection(aspect) * cam.view();
@@ -1691,6 +1693,7 @@ std::shared_ptr<Image> SceneGl::run() {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, E.fbo);
     readPixelsFlipped(w_, h_, out->data.data(), w_, 0, 0);
     checkGl("scene readback");
+    applyImpactPost(*out, s_, o_, vp_); // fx.impact screen effects, the same CPU pass as the reference (docs/spec/29-impact.md §4.2)
     if (o_.stats) {
         SceneRenderStats& st = *o_.stats;
         st.setupMs = setupMs;

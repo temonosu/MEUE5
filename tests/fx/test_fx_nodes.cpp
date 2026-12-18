@@ -407,6 +407,18 @@ TEST_CASE("REQ-FX-030 REQ-FX-031 REQ-FX-032 REQ-FX-033: out.effect, manifest mat
     for (const char* prm : {"ErosionTex", "ErosionSoftness", "EdgeWidth", "EdgeColor", "DistortionTex", "DistortionStrength", "Tint", "Emissive", "Refraction"})
         CHECK_MESSAGE(hasParam(ringP, prm), prm);
     for (const char* f : {"erosion", "erosion_edge", "distortion", "fresnel", "refraction", "vertex_color"}) CHECK_MESSAGE(hasFeature(ringP, f), f);
+    // The erosion threshold leaves the Dynamic Parameter by the output UE 5.9 calls Param1 (it refuses a link from "R";
+    // the import script falls back to "R" for 5.8, where the outputs have no names).
+    int thresholdLinks = 0;
+    for (const json& n : ringP["nodes"]) {
+        if (n["class"] != "MaterialExpressionDynamicParameter") continue;
+        for (const json& l : ringP["links"])
+            if (l["from"] == n["id"]) {
+                CHECK(l["out"] == "Param1");
+                ++thresholdLinks;
+            }
+    }
+    CHECK(thresholdLinks >= 1);
     CHECK(hasOutput(ringP, "MP_BASE_COLOR"));
     CHECK(hasOutput(ringP, "MP_EMISSIVE_COLOR")); // the burning edge
     CHECK(hasOutput(ringP, "MP_REFRACTION"));

@@ -4,20 +4,20 @@
   "recipe": {
     "title": "Wave Cannon (complete effect)",
     "category": "Effect",
-    "description": "A big charged energy cannon shot as a finished effect, previewed with bloom and ACES. Charge (frames 0-40): energy particles spiral into the muzzle (sim.particles attractor + vortex), a swirling plasma orb grows (vortex flow map), rings close in and a spiral of light spins in front of the muzzle while a blue light ramps up. Fire (40): a flash, two shock rings and a refracting shock bubble at the muzzle; the beam shoots to the target in 4 frames - a white-hot core, an inner plasma and a thick body whose plasma and torn erosion edges flow along it (img.flowmap along_u, flow_target both), two spiral ribbons wound around it, flickering arcs and a heat-haze layer. Impact (44-78): a flash, a swirling energy splash, ground shock waves, sparks, glowing cracks and a scorch mark (decals), an orange light, and a combustion simulation (sim.smoke3d) drawn as a real fx.volume layer: the beam keeps feeding the fireball while it hits. End (78-110): the beam thins and erodes away, the fire dies and the smoke rises and lingers. Exports every texture (flow maps linear BC7), the ring and bubble meshes, the particle caches and FX_WaveCannon.json (material_target both; the volume layer as an OpenVDB sequence + Heterogeneous Volume material and a flipbook fallback)."
+    "description": "A big charged energy cannon shot as a finished effect, previewed with bloom and ACES. Charge (frames 0-40): energy particles spiral into the muzzle (sim.particles attractor + vortex), a swirling plasma orb grows (vortex flow map), rings close in and a spiral of light spins in front of the muzzle while a blue light ramps up. Fire (40): a flash, two shock rings and a refracting shock bubble at the muzzle; the beam shoots to the target in 4 frames - a white-hot core, an inner plasma and a thick body whose plasma and torn erosion edges flow along it (img.flowmap along_u, flow_target both), two spiral ribbons wound around it, flickering arcs and a heat-haze layer. Impact (44-83): fx.impact gives the hit its weight - two inverted impact frames, a flash, camera shake, a zoom punch, radial blur, colour fringes, speed lines and a 5-frame hit stop (turn each off on wave_cannon_hit) - then a swirling energy splash, ground shock waves, sparks, glowing cracks and a scorch mark (decals), an orange light, and a combustion simulation (sim.smoke3d) drawn as a real fx.volume layer: the beam keeps feeding the fireball while it hits. End (83-115): the beam thins and erodes away, the fire dies and the smoke rises and lingers. Exports every texture (flow maps linear BC7), the ring and bubble meshes, the particle caches and FX_WaveCannon.json (material_target both; the volume layer as an OpenVDB sequence + Heterogeneous Volume material and a flipbook fallback), and the timeline: FX_WaveCannon_Timeline (json, csv, svg chart) and the Level Sequence LS_WaveCannon with the markers charge, fire, impact and beam_end and the impact on the camera."
   },
   "settings": {
     "name": "WaveCannon",
     "fps": 30.0,
     "frame_start": 0,
-    "frame_end": 110,
+    "frame_end": 115,
     "export_dir": "export",
     "ue_content_path": "/Game/VFX/Generated",
     "globals": {
       "SEED": 0.0
     }
   },
-  "display_node": "wave_cannon_fx",
+  "display_node": "wave_cannon_hit",
   "nodes": [
     {
       "id": 1,
@@ -653,32 +653,13 @@
     },
     {
       "id": 24,
-      "name": "ring_disk",
-      "type": "geo.disk",
-      "pos": [
-        1100.0,
-        0.0
-      ],
-      "comment": "Thin ring (radial uv): charge rings and shock waves.",
-      "params": {
-        "inner_radius": 0.8,
-        "outer_radius": 1.0,
-        "segments": 96,
-        "rings": 2,
-        "uv_mode": "radial",
-        "orientation": "xz"
-      },
-      "inputs": {}
-    },
-    {
-      "id": 25,
       "name": "thin_ring",
       "type": "geo.disk",
       "pos": [
         1100.0,
         800.0
       ],
-      "comment": "Thinner ring for the ground shock waves.",
+      "comment": "Thin ring (radial uv): charge rings and shock waves.",
       "params": {
         "inner_radius": 0.94,
         "outer_radius": 1.0,
@@ -690,7 +671,7 @@
       "inputs": {}
     },
     {
-      "id": 26,
+      "id": 25,
       "name": "haze_sphere",
       "type": "geo.sphere",
       "pos": [
@@ -706,7 +687,7 @@
       "inputs": {}
     },
     {
-      "id": 27,
+      "id": 26,
       "name": "spiral_a_curve",
       "type": "geo.spiral",
       "pos": [
@@ -724,7 +705,7 @@
       "inputs": {}
     },
     {
-      "id": 28,
+      "id": 27,
       "name": "spiral_a_place",
       "type": "geo.transform",
       "pos": [
@@ -756,7 +737,7 @@
       }
     },
     {
-      "id": 29,
+      "id": 28,
       "name": "spiral_a_grow",
       "type": "geo.carve",
       "pos": [
@@ -782,7 +763,7 @@
       }
     },
     {
-      "id": 30,
+      "id": 29,
       "name": "spiral_b_curve",
       "type": "geo.spiral",
       "pos": [
@@ -800,7 +781,7 @@
       "inputs": {}
     },
     {
-      "id": 31,
+      "id": 30,
       "name": "spiral_b_place",
       "type": "geo.transform",
       "pos": [
@@ -832,7 +813,7 @@
       }
     },
     {
-      "id": 32,
+      "id": 31,
       "name": "spiral_b_grow",
       "type": "geo.carve",
       "pos": [
@@ -858,7 +839,7 @@
       }
     },
     {
-      "id": 33,
+      "id": 32,
       "name": "vortex_curve",
       "type": "geo.spiral",
       "pos": [
@@ -876,7 +857,7 @@
       "inputs": {}
     },
     {
-      "id": 34,
+      "id": 33,
       "name": "vortex_place",
       "type": "geo.transform",
       "pos": [
@@ -908,7 +889,7 @@
       }
     },
     {
-      "id": 35,
+      "id": 34,
       "name": "barrel_geo",
       "type": "geo.tube",
       "pos": [
@@ -929,7 +910,7 @@
       "inputs": {}
     },
     {
-      "id": 36,
+      "id": 35,
       "name": "barrel_place",
       "type": "geo.transform",
       "pos": [
@@ -959,7 +940,7 @@
       }
     },
     {
-      "id": 37,
+      "id": 36,
       "name": "coil_band",
       "type": "geo.tube",
       "pos": [
@@ -979,7 +960,7 @@
       "inputs": {}
     },
     {
-      "id": 38,
+      "id": 37,
       "name": "coil_bands",
       "type": "geo.array",
       "pos": [
@@ -1006,7 +987,7 @@
       }
     },
     {
-      "id": 39,
+      "id": 38,
       "name": "coil_place",
       "type": "geo.transform",
       "pos": [
@@ -1036,7 +1017,7 @@
       }
     },
     {
-      "id": 40,
+      "id": 39,
       "name": "tower_geo",
       "type": "geo.box",
       "pos": [
@@ -1059,7 +1040,7 @@
       "inputs": {}
     },
     {
-      "id": 41,
+      "id": 40,
       "name": "charge_sim",
       "type": "sim.particles",
       "pos": [
@@ -1146,7 +1127,7 @@
       "inputs": {}
     },
     {
-      "id": 42,
+      "id": 41,
       "name": "spark_sim",
       "type": "sim.particles",
       "pos": [
@@ -1222,7 +1203,7 @@
       "inputs": {}
     },
     {
-      "id": 43,
+      "id": 42,
       "name": "blast_sim",
       "type": "sim.smoke3d",
       "pos": [
@@ -1301,7 +1282,7 @@
       "inputs": {}
     },
     {
-      "id": 44,
+      "id": 43,
       "name": "barrel",
       "type": "fx.mesh",
       "pos": [
@@ -1331,7 +1312,7 @@
       }
     },
     {
-      "id": 45,
+      "id": 44,
       "name": "tower",
       "type": "fx.mesh",
       "pos": [
@@ -1361,7 +1342,7 @@
       }
     },
     {
-      "id": 46,
+      "id": 45,
       "name": "barrel_coils",
       "type": "fx.mesh",
       "pos": [
@@ -1421,7 +1402,7 @@
       }
     },
     {
-      "id": 47,
+      "id": 46,
       "name": "charge_motes",
       "type": "fx.particles",
       "pos": [
@@ -1471,7 +1452,7 @@
       }
     },
     {
-      "id": 48,
+      "id": 47,
       "name": "charge_orb",
       "type": "fx.sprite",
       "pos": [
@@ -1580,7 +1561,7 @@
       }
     },
     {
-      "id": 49,
+      "id": 48,
       "name": "charge_core",
       "type": "fx.sprite",
       "pos": [
@@ -1644,7 +1625,7 @@
       "inputs": {}
     },
     {
-      "id": 50,
+      "id": 49,
       "name": "charge_ring_1",
       "type": "fx.mesh",
       "pos": [
@@ -1750,7 +1731,7 @@
       }
     },
     {
-      "id": 51,
+      "id": 50,
       "name": "charge_ring_2",
       "type": "fx.mesh",
       "pos": [
@@ -1856,7 +1837,7 @@
       }
     },
     {
-      "id": 52,
+      "id": 51,
       "name": "charge_ring_3",
       "type": "fx.mesh",
       "pos": [
@@ -1962,7 +1943,7 @@
       }
     },
     {
-      "id": 53,
+      "id": 52,
       "name": "charge_vortex",
       "type": "fx.ribbon",
       "pos": [
@@ -2054,7 +2035,7 @@
       }
     },
     {
-      "id": 54,
+      "id": 53,
       "name": "charge_light",
       "type": "fx.light",
       "pos": [
@@ -2111,7 +2092,7 @@
       "inputs": {}
     },
     {
-      "id": 55,
+      "id": 54,
       "name": "fire_flash",
       "type": "fx.sprite",
       "pos": [
@@ -2167,7 +2148,7 @@
       "inputs": {}
     },
     {
-      "id": 56,
+      "id": 55,
       "name": "muzzle_shock_1",
       "type": "fx.mesh",
       "pos": [
@@ -2277,7 +2258,7 @@
       }
     },
     {
-      "id": 57,
+      "id": 56,
       "name": "muzzle_shock_2",
       "type": "fx.mesh",
       "pos": [
@@ -2387,7 +2368,7 @@
       }
     },
     {
-      "id": 58,
+      "id": 57,
       "name": "muzzle_haze",
       "type": "fx.mesh",
       "pos": [
@@ -2467,7 +2448,7 @@
       }
     },
     {
-      "id": 59,
+      "id": 58,
       "name": "muzzle_glow",
       "type": "fx.sprite",
       "pos": [
@@ -2534,7 +2515,7 @@
       }
     },
     {
-      "id": 60,
+      "id": 59,
       "name": "beam_core",
       "type": "fx.beam",
       "pos": [
@@ -2644,7 +2625,7 @@
       "inputs": {}
     },
     {
-      "id": 61,
+      "id": 60,
       "name": "beam_plasma",
       "type": "fx.beam",
       "pos": [
@@ -2755,7 +2736,7 @@
       }
     },
     {
-      "id": 62,
+      "id": 61,
       "name": "beam_body",
       "type": "fx.beam",
       "pos": [
@@ -2931,7 +2912,7 @@
       }
     },
     {
-      "id": 63,
+      "id": 62,
       "name": "beam_haze",
       "type": "fx.beam",
       "pos": [
@@ -3045,7 +3026,7 @@
       }
     },
     {
-      "id": 64,
+      "id": 63,
       "name": "beam_arcs",
       "type": "fx.beam",
       "pos": [
@@ -3137,7 +3118,7 @@
       "inputs": {}
     },
     {
-      "id": 65,
+      "id": 64,
       "name": "spiral_a",
       "type": "fx.ribbon",
       "pos": [
@@ -3233,7 +3214,7 @@
       }
     },
     {
-      "id": 66,
+      "id": 65,
       "name": "spiral_b",
       "type": "fx.ribbon",
       "pos": [
@@ -3329,7 +3310,7 @@
       }
     },
     {
-      "id": 67,
+      "id": 66,
       "name": "beam_head",
       "type": "fx.sprite",
       "pos": [
@@ -3397,7 +3378,7 @@
       "inputs": {}
     },
     {
-      "id": 68,
+      "id": 67,
       "name": "impact_flash",
       "type": "fx.sprite",
       "pos": [
@@ -3453,7 +3434,7 @@
       "inputs": {}
     },
     {
-      "id": 69,
+      "id": 68,
       "name": "impact_splash",
       "type": "fx.sprite",
       "pos": [
@@ -3524,7 +3505,7 @@
       }
     },
     {
-      "id": 70,
+      "id": 69,
       "name": "ground_shock_1",
       "type": "fx.mesh",
       "pos": [
@@ -3630,7 +3611,7 @@
       }
     },
     {
-      "id": 71,
+      "id": 70,
       "name": "ground_shock_2",
       "type": "fx.mesh",
       "pos": [
@@ -3736,7 +3717,7 @@
       }
     },
     {
-      "id": 72,
+      "id": 71,
       "name": "blast_volume",
       "type": "fx.volume",
       "pos": [
@@ -3883,7 +3864,7 @@
       }
     },
     {
-      "id": 73,
+      "id": 72,
       "name": "impact_sparks",
       "type": "fx.particles",
       "pos": [
@@ -3954,7 +3935,7 @@
       }
     },
     {
-      "id": 74,
+      "id": 73,
       "name": "impact_light",
       "type": "fx.light",
       "pos": [
@@ -4019,7 +4000,7 @@
       "inputs": {}
     },
     {
-      "id": 75,
+      "id": 74,
       "name": "scorch_decal",
       "type": "fx.decal",
       "pos": [
@@ -4086,7 +4067,7 @@
       }
     },
     {
-      "id": 76,
+      "id": 75,
       "name": "crack_decal",
       "type": "fx.decal",
       "pos": [
@@ -4193,7 +4174,7 @@
       }
     },
     {
-      "id": 77,
+      "id": 76,
       "name": "env",
       "type": "fx.scene",
       "pos": [
@@ -4250,14 +4231,80 @@
       "inputs": {}
     },
     {
+      "id": 77,
+      "name": "mark_charge",
+      "type": "fx.marker",
+      "pos": [
+        3300.0,
+        480.0
+      ],
+      "comment": "Timeline marker 'charge'.",
+      "params": {
+        "frame": 0,
+        "name": "charge",
+        "color": [
+          0.2,
+          0.6,
+          1.0,
+          1.0
+        ],
+        "comment": "The cannon starts to gather energy."
+      },
+      "inputs": {}
+    },
+    {
       "id": 78,
+      "name": "mark_fire",
+      "type": "fx.marker",
+      "pos": [
+        3300.0,
+        590.0
+      ],
+      "comment": "Timeline marker 'fire'.",
+      "params": {
+        "frame": 40,
+        "name": "fire",
+        "color": [
+          0.3,
+          0.9,
+          1.0,
+          1.0
+        ],
+        "comment": "The beam leaves the muzzle."
+      },
+      "inputs": {}
+    },
+    {
+      "id": 79,
+      "name": "mark_fade",
+      "type": "fx.marker",
+      "pos": [
+        3300.0,
+        700.0
+      ],
+      "comment": "Timeline marker 'beam_end'.",
+      "params": {
+        "frame": 78,
+        "name": "beam_end",
+        "color": [
+          0.6,
+          0.6,
+          0.7,
+          1.0
+        ],
+        "comment": "The beam starts to thin: last moment it should do damage."
+      },
+      "inputs": {}
+    },
+    {
+      "id": 80,
       "name": "wave_cannon_fx",
       "type": "fx.merge",
       "pos": [
         3520.0,
         320.0
       ],
-      "comment": "The complete effect (display node).",
+      "comment": "All layers and timeline markers on the effect's own timeline.",
       "params": {},
       "inputs": {
         "scenes": [
@@ -4396,12 +4443,52 @@
           {
             "node": "impact_light",
             "output": 0
+          },
+          {
+            "node": "mark_charge",
+            "output": 0
+          },
+          {
+            "node": "mark_fire",
+            "output": 0
+          },
+          {
+            "node": "mark_fade",
+            "output": 0
           }
         ]
       }
     },
     {
-      "id": 79,
+      "id": 81,
+      "name": "wave_cannon_hit",
+      "type": "fx.impact",
+      "pos": [
+        3520.0,
+        400.0
+      ],
+      "comment": "Weight of the hit at frame 44: impact frames, flash, shake, punch, blur and speed lines, and a hit stop that delays everything after it by 5 frames (display node).",
+      "params": {
+        "frame": 44,
+        "center": [
+          3.8,
+          0.3,
+          0.0
+        ],
+        "stop_frames": 5,
+        "marker": "impact"
+      },
+      "inputs": {
+        "scene": [
+          {
+            "node": "wave_cannon_fx",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 82,
       "name": "jet_flow_out",
       "type": "out.texture",
       "pos": [
@@ -4429,7 +4516,7 @@
       }
     },
     {
-      "id": 80,
+      "id": 83,
       "name": "swirl_flow_out",
       "type": "out.texture",
       "pos": [
@@ -4457,7 +4544,7 @@
       }
     },
     {
-      "id": 81,
+      "id": 84,
       "name": "plasma_out",
       "type": "out.texture",
       "pos": [
@@ -4481,7 +4568,7 @@
       }
     },
     {
-      "id": 82,
+      "id": 85,
       "name": "orb_out",
       "type": "out.texture",
       "pos": [
@@ -4505,7 +4592,7 @@
       }
     },
     {
-      "id": 83,
+      "id": 86,
       "name": "tear_out",
       "type": "out.texture",
       "pos": [
@@ -4531,7 +4618,7 @@
       }
     },
     {
-      "id": 84,
+      "id": 87,
       "name": "noise_out",
       "type": "out.texture",
       "pos": [
@@ -4555,7 +4642,7 @@
       }
     },
     {
-      "id": 85,
+      "id": 88,
       "name": "streak_out",
       "type": "out.texture",
       "pos": [
@@ -4579,7 +4666,7 @@
       }
     },
     {
-      "id": 86,
+      "id": 89,
       "name": "scorch_out",
       "type": "out.texture",
       "pos": [
@@ -4601,7 +4688,7 @@
       }
     },
     {
-      "id": 87,
+      "id": 90,
       "name": "embers_out",
       "type": "out.texture",
       "pos": [
@@ -4626,7 +4713,7 @@
       }
     },
     {
-      "id": 88,
+      "id": 91,
       "name": "crack_color_out",
       "type": "out.texture",
       "pos": [
@@ -4648,7 +4735,7 @@
       }
     },
     {
-      "id": 89,
+      "id": 92,
       "name": "crack_nrm_out",
       "type": "out.texture",
       "pos": [
@@ -4673,7 +4760,7 @@
       }
     },
     {
-      "id": 90,
+      "id": 93,
       "name": "crack_growth_out",
       "type": "out.texture",
       "pos": [
@@ -4698,7 +4785,7 @@
       }
     },
     {
-      "id": 91,
+      "id": 94,
       "name": "crack_glow_out",
       "type": "out.texture",
       "pos": [
@@ -4723,7 +4810,7 @@
       }
     },
     {
-      "id": 92,
+      "id": 95,
       "name": "ring_mesh_out",
       "type": "out.mesh",
       "pos": [
@@ -4737,19 +4824,40 @@
       "inputs": {
         "geometry": [
           {
-            "node": "ring_disk",
+            "node": "thin_ring",
             "output": 0
           }
         ]
       }
     },
     {
-      "id": 93,
-      "name": "haze_mesh_out",
+      "id": 96,
+      "name": "coil_mesh_out",
       "type": "out.mesh",
       "pos": [
         4180.0,
         320.0
+      ],
+      "comment": "Coil mesh (placed on the barrel).",
+      "params": {
+        "name": "WaveCannonCoils"
+      },
+      "inputs": {
+        "geometry": [
+          {
+            "node": "coil_place",
+            "output": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 97,
+      "name": "haze_mesh_out",
+      "type": "out.mesh",
+      "pos": [
+        4180.0,
+        480.0
       ],
       "comment": "Shock bubble mesh.",
       "params": {
@@ -4765,12 +4873,12 @@
       }
     },
     {
-      "id": 94,
+      "id": 98,
       "name": "barrel_mesh_out",
       "type": "out.mesh",
       "pos": [
         4180.0,
-        480.0
+        640.0
       ],
       "comment": "Barrel mesh (placed).",
       "params": {
@@ -4786,12 +4894,12 @@
       }
     },
     {
-      "id": 95,
+      "id": 99,
       "name": "tower_mesh_out",
       "type": "out.mesh",
       "pos": [
         4180.0,
-        640.0
+        800.0
       ],
       "comment": "Pylon mesh.",
       "params": {
@@ -4807,12 +4915,12 @@
       }
     },
     {
-      "id": 96,
+      "id": 100,
       "name": "charge_out",
       "type": "out.pointcache",
       "pos": [
-        4180.0,
-        800.0
+        4400.0,
+        0.0
       ],
       "comment": "Point cache of the gathering particles.",
       "params": {
@@ -4828,12 +4936,12 @@
       }
     },
     {
-      "id": 97,
+      "id": 101,
       "name": "sparks_out",
       "type": "out.pointcache",
       "pos": [
         4400.0,
-        0.0
+        160.0
       ],
       "comment": "Point cache of the impact sparks.",
       "params": {
@@ -4849,14 +4957,14 @@
       }
     },
     {
-      "id": 98,
+      "id": 102,
       "name": "wave_cannon_effect",
       "type": "out.effect",
       "pos": [
         3520.0,
         480.0
       ],
-      "comment": "FX_WaveCannon.json: Niagara assembly steps, particle and standalone materials (flow maps included), the volume layer (VDB + Heterogeneous Volume, flipbook fallback) and the decals.",
+      "comment": "FX_WaveCannon.json: Niagara assembly steps, particle and standalone materials (flow maps included), the volume layer (VDB + Heterogeneous Volume, flipbook fallback), the decals, the impact and the timeline (Level Sequence).",
       "params": {
         "name": "WaveCannon",
         "material_target": "both"
@@ -4864,7 +4972,7 @@
       "inputs": {
         "scene": [
           {
-            "node": "wave_cannon_fx",
+            "node": "wave_cannon_hit",
             "output": 0
           }
         ]

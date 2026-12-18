@@ -22,6 +22,7 @@ void cookMesh(CookContext& ctx) {
     item.kind = SceneItemKind::Mesh;
     item.geometry = geo;
     item.life = lt.t;
+    item.age = lt.age;
     const float s = ctx.f("uniform_scale") * ctx.ramp("scale_over_life").evalFloat(lt.t);
     item.transform = Mat4::trs(ctx.v3("translate"), ctx.v3("rotate"), ctx.v3("scale") * s);
     item.sortPriority = ctx.i("sort_priority");

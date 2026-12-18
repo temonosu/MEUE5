@@ -10,7 +10,7 @@ Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的�
 - **CLI**（`vfxtool-cli`）でスクリプトや CI から同じ操作をする。
 - **MCP サーバー**で AI エージェント（Claude Code、Cursor など）が同じ操作をする。GUI を開いたまま、エージェントの操作を見られる。
 
-炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->192<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
+炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->194<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
 
 ## 目次
 
@@ -103,7 +103,7 @@ py "<出力先の絶対パス>/import_to_unreal.py"
 次の一歩:
 
 - 別のレシピを開いてみる。一覧は `build/vfxtool-cli recipes`、または下の[レシピ一覧](#レシピ一覧)を見る。
-- 完成形のエフェクトを見るなら `explosion_complete`、`sword_trail_complete`、`magic_hit_complete` がよい。
+- 完成形のエフェクトを見るなら `explosion_complete`、`sword_trail_complete`、`magic_hit_complete` がよい。`wave_cannon_complete` には、着弾のインパクト演出とタイムラインも入っている。
 - ノードを足して自分で組むときは、`build/vfxtool-cli call get_guide` で使い方を読む。
 
 ## AI エージェントから使う（MCP）
@@ -144,6 +144,8 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | フリップブック | 2D / 3D の煙・炎・爆発のシミュレーションを SubUV アトラスに焼く。モーションベクター、6 方向ライトマップ、トゥーン（セル調）にも対応 |
 | エフェクトメッシュ | 斬撃、リング、衝撃波ドーム、竜巻、雷。UV と頂点カラーのフェード付き |
 | 完成形のエフェクト | スプライト・パーティクル・メッシュ・リボン・ビーム・デカール・ボリューム・ライトを重ねる。煙や炎の 3D シミュレーションも、ボリュームのレイヤー（`fx.volume`）として立体のまま重ねられる。テクスチャをフローマップに沿って流し、エネルギーや水の表面を流体のように見せられる。UE のマテリアルと Niagara の組み立て手順を書き出す |
+| インパクト演出 | `fx.impact` を足すだけで、着弾や打撃に重みが付く。ヒットストップ、カメラシェイク、画角のパンチ、白黒のインパクトフレーム、フラッシュ、放射ブラー、色ずれ、集中線を、個別に切り替えて調整できる。プレビューでそのまま再生され、UE にはカメラシェイクとポストプロセスマテリアルとして渡る |
+| タイムライン | いつ何が出て消えるかを JSON・CSV・チャート画像（SVG）に書き出す。`fx.marker` で「発射」「着弾」などの時刻に名前を付けられる。UE には、スクラブできる Level Sequence として渡る |
 | シミュレーション | パーティクル、剛体（破壊）、液体（FLIP）、水面の波紋。VAT やポイントキャッシュに焼く |
 | ボリューム | ベクトル場（FGA）、OpenVDB（Sparse Volume Texture / Heterogeneous Volume 用）。完成形のエフェクトの中のボリュームのレイヤーも、OpenVDB の連番として書き出せる |
 
@@ -165,6 +167,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
   - ほかに FGA、ポイントキャッシュ、OpenVDB、フリップブック、VAT（soft / rigid / fluid）、エフェクト記述。
   - マテリアルを作るインポートスクリプトも生成する。
   - パーティクルを使わずに再生できるマテリアル（`*_Standalone`）も作れる。
+  - エフェクト全体の Level Sequence も作れる。
 - **操作**
   - <!-- gen:command_count -->38<!-- /gen:command_count --> 個のコマンドを GUI・CLI・MCP で共有する。
   - undo / redo と一括編集ができる。エラーには直し方が付く。
@@ -255,11 +258,24 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 - **エフェクト**
   - レイヤーごとにマテリアル `M_FX_*` と、Niagara での組み立て手順を作る。
   - リボン / ビームのマテリアルは `Used with Niagara Ribbons` 付き。
-  - デカールは Deferred Decal のマテリアルと配置の手順だけを作り、アクタは置かない。
+  - デカールは Deferred Decal のマテリアルと配置の手順だけを作り、レベルにアクタは置かない。
   - フローマップを使うレイヤーのマテリアルには、パラメータ `FlowTex`・`FlowStrength`・`FlowPeriod` が付く。
   - ボリュームのレイヤーは、`ue_output` に応じて次のものになる。既定は `both` で、両方を作る。
     - `vdb`：OpenVDB の連番と、Heterogeneous Volume 用のマテリアル。配置と再生の手順も付ける。
     - `flipbook`：レイヤーだけを描いたフリップブックと、それを貼るスプライトのレイヤー。Niagara と macOS でも使える。
+- **Level Sequence `LS_<名前>`**
+  - `out.effect` の `timeline` が `sequence`（既定）のとき作る。`files` ならタイムラインのファイルだけ、`off` なら何も作らない。
+  - プレビューと同じフレーム番号・同じカメラで、レイヤー・デカール・ライトを Sequencer でスクラブできる。`fx.marker` の時刻はマークになる。
+  - メッシュ・スプライト・リボンを並べるには、`material_target` を `standalone` か `both` にする。
+  - パーティクルのレイヤーは入らない。組み立てた Niagara システムを `NS_<名前>` として取り込み先に置いて再度取り込むと、それを再生する。
+  - 入らなかったレイヤーと理由は、`import_result.json` の `sequence_skipped` に書く。
+  - 再度取り込むと `LS_<名前>` を作り直す。自分のトラックは複製に足す。
+  - `timeline` やインパクトを切って取り込み直しても、前に作ったアセットは消さない。残っているものはログと `import_result.json` に書く。
+- **インパクト（`fx.impact`）**
+  - カメラシェイク `CS_<名前>`、画面効果のポストプロセスマテリアル `PP_<名前>`、そのパラメータ `MPC_<名前>` を作る。
+  - Level Sequence では、着弾の時刻に揺れ・画角・画面効果のキーが入る。
+  - ゲーム中に使う手順（シェイクの再生、画面効果の開始、ヒットストップ）はログに出す。
+  - 点滅は光過敏性発作の原因になりうる。既定値は 1 秒に 2 回に抑えてあり、3 回を超える設定では、ノードと書き出しの結果が警告する。
 - **Standalone マテリアル**
   - `out.effect` / `out.flipbook` の `material_target` を `standalone` か `both` にすると作る。
   - パーティクル不要で、スタティックメッシュや板ポリに貼るだけで再生する。
