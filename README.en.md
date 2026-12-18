@@ -67,6 +67,7 @@ Using the GUI:
 
 - Pick other recipes from the **Recipes** menu.
 - Select a node in the **Node Graph** and change its values in **Parameters**.
+- To add a node, press Tab or right-click in the Node Graph. Drag a wire from a pin and drop it on the empty canvas to see only the nodes that connect to it; the one you pick is created already wired. From an output pin it is added after the node, from an input pin before it.
 - The result appears in the **Viewport**.
 
 Without the GUI, create a project file and render a preview image:

@@ -304,6 +304,11 @@ private:
         int detachedIndex = 0;
         bool rightDragged = false;
         ImVec2 addPopupGraphPos{0, 0};
+        // The add-node popup opened by dropping a wire on the empty canvas: it offers only the node types that
+        // connect to that pin, and the new node is wired to it (REQ-GUI-019).
+        enum class AddLink { None, AfterOutput, BeforeInput } addLink = AddLink::None;
+        std::string addLinkNode;     // name of the node the wire came from (in the viewed graph)
+        int addLinkPort = 0;
         std::string search;
         int searchSel = 0;
         bool focusSearch = false;

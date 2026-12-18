@@ -189,6 +189,78 @@ void runInteractionPass(App& app, GLFWwindow* window, Offscreen& off, const std:
              "graph: typing + Enter creates " + std::string(created ? created->def->name : "nothing") + " at the cursor");
         d.move(empty());
     }
+    // A wire dropped on the empty canvas offers the node types that connect to it (REQ-GUI-019)
+    {
+        app.run("create_node", {{"type", "img.noise"}, {"name", "wire_src"}, {"position", json::array({0, 600})}});
+        app.run("create_node", {{"type", "geo.transform"}, {"name", "wire_dst"}, {"position", json::array({700, 600})}});
+        app.frameGraph();
+        d.frame(4);
+        const size_t before = g.nodes().size();
+        // after an output
+        const ImVec2 dropA = app.graphToScreen(300, 660);
+        d.drag(app.graphPin(id("wire_src"), 0, false), dropA);
+        d.frame();
+        c.ok(R("add:after") != nullptr && R("add:search") != nullptr, "graph: dropping wire_src's output on the canvas opens the add-node popup for it");
+        d.type("blur");
+        shot("add_node_after_wire.png", "popup after dropping an image wire, filtered by 'blur'");
+        for (int k = 0; k < 4; ++k) d.key(ImGuiKey_Backspace);
+        d.type("sphere primitive"); // a geometry generator: nothing an image wire connects to
+        d.key(ImGuiKey_Enter);
+        d.frame();
+        c.ok(g.nodes().size() == before, "graph: node types without an image input are not offered");
+        d.key(ImGuiKey_Escape);
+        d.frame(5); // (a recorded widget stays known for a few frames)
+        c.ok(R("add:search") == nullptr && g.nodes().size() == before && node("wire_src"), "graph: Esc closes the popup and changes nothing");
+        d.drag(app.graphPin(id("wire_src"), 0, false), dropA);
+        d.frame();
+        d.type("gaussian blur");
+        const size_t undoBefore = app.session().undoCount();
+        d.key(ImGuiKey_Enter);
+        d.frame();
+        const Node* made = g.nodes().size() == before + 1 ? g.nodes().back().get() : nullptr;
+        const ImVec2 pinA = made ? app.graphPin(made->id, 0, true) : ImVec2(0, 0);
+        c.ok(made && made->def->name == "img.blur" && !made->inputs[0].empty() && made->inputs[0][0].node == id("wire_src"),
+             "graph: choosing a type creates " + std::string(made ? made->def->name : "nothing") + " wired to wire_src");
+        c.ok(made && std::fabs(pinA.x - dropA.x) < 2.5f && std::fabs(pinA.y - dropA.y) < 2.5f, "graph: its input pin is where the wire was dropped");
+        c.ok(app.session().undoCount() == undoBefore + 1, "graph: node and wire are one undo step");
+        app.run("undo", json::object());
+        c.ok(g.nodes().size() == before, "graph: one undo removes the node and the wire");
+        // before an input
+        const ImVec2 dropB = app.graphToScreen(450, 700);
+        d.drag(app.graphPin(id("wire_dst"), 0, true), dropB);
+        d.frame();
+        c.ok(R("add:before") != nullptr, "graph: dropping wire_dst's input on the canvas opens the popup for it");
+        d.type("gaussian blur"); // an image filter: no geometry output
+        d.key(ImGuiKey_Enter);
+        d.frame();
+        c.ok(g.nodes().size() == before, "graph: node types without a geometry output are not offered");
+        d.key(ImGuiKey_Escape);
+        d.frame();
+        d.drag(app.graphPin(id("wire_dst"), 0, true), dropB);
+        d.frame();
+        d.type("sphere");
+        d.key(ImGuiKey_Enter);
+        d.frame();
+        const Node* up = g.nodes().size() == before + 1 ? g.nodes().back().get() : nullptr;
+        const Node* dst = node("wire_dst");
+        const ImVec2 pinB = up ? app.graphPin(up->id, 0, false) : ImVec2(0, 0);
+        c.ok(up && dst && !dst->inputs[0].empty() && dst->inputs[0][0].node == up->id && up->def->outputs[0].type == DataType::Geometry,
+             "graph: choosing a type creates " + std::string(up ? up->def->name : "nothing") + " wired into wire_dst");
+        c.ok(up && std::fabs(pinB.x - dropB.x) < 2.5f && std::fabs(pinB.y - dropB.y) < 2.5f, "graph: its output pin is where the wire was dropped");
+        app.run("undo", json::object());
+        c.ok(g.nodes().size() == before && node("wire_dst") && node("wire_dst")->inputs[0].empty(), "graph: one undo removes it and the wire");
+        // a plain Tab popup afterwards offers everything again
+        d.move(dropA);
+        d.key(ImGuiKey_Tab);
+        d.frame();
+        c.ok(R("add:plain") != nullptr, "graph: Tab still opens the unfiltered popup");
+        d.key(ImGuiKey_Escape);
+        d.frame();
+        app.run("delete_nodes", {{"nodes", json::array({"wire_src", "wire_dst"})}});
+        app.frameGraph();
+        d.frame(4);
+        d.move(empty());
+    }
     // node context menu: Bypass
     {
         d.click(header(id("sphere1")), 1);

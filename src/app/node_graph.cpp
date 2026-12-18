@@ -388,6 +388,7 @@ void App::drawNodeGraph() {
             ImGui::OpenPopup("##node_context");
         } else if (!readOnly) {
             graph_.addPopupGraphPos = mg;
+            graph_.addLink = GraphView::AddLink::None;
             graph_.search.clear();
             graph_.searchSel = 0;
             graph_.focusSearch = true;
@@ -423,12 +424,29 @@ void App::drawNodeGraph() {
     if ((graph_.mode == Mode::LinkFromOutput || graph_.mode == Mode::LinkFromInput) && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         const Mode m = graph_.mode;
         graph_.mode = Mode::None;
+        // A new wire dropped on the empty canvas: offer the node types that connect to it.
+        const auto offerNodes = [&](GraphView::AddLink side) {
+            const Node* from = gp->find(graph_.linkNode);
+            const bool moved = std::fabs(mouse.x - graph_.dragStart.x) + std::fabs(mouse.y - graph_.dragStart.y) > 4;
+            if (!from || !hovered || hoverNode || hoverPin >= 0 || !moved || readOnly) return;
+            graph_.addLink = side;
+            graph_.addLinkNode = from->name;
+            graph_.addLinkPort = graph_.linkPort;
+            graph_.addPopupGraphPos = mg;
+            graph_.search.clear();
+            graph_.searchSel = 0;
+            graph_.focusSearch = true;
+            ImGui::OpenPopup("##add_node");
+        };
         if (m == Mode::LinkFromOutput) {
             if (hoverPin >= 0 && hoverPinIsInput) tryConnect(graph_.linkNode, graph_.linkPort, hoverPinNode, hoverPin);
+            else offerNodes(GraphView::AddLink::AfterOutput);
         } else {
             const Node* dst = gp->find(graph_.linkNode);
             if (hoverPin >= 0 && !hoverPinIsInput && !graph_.detachedSrc) {
                 tryConnect(hoverPinNode, hoverPin, graph_.linkNode, graph_.linkPort);
+            } else if (!graph_.detachedSrc) {
+                offerNodes(GraphView::AddLink::BeforeInput);
             } else if (graph_.detachedSrc && dst) {
                 const bool sameSpot = hoverPin >= 0 && hoverPinIsInput && hoverPinNode == graph_.linkNode && hoverPin == graph_.linkPort;
                 if (sameSpot) {
@@ -491,6 +509,7 @@ void App::drawNodeGraph() {
             for (const auto& n : gp->nodes()) selection.insert(n->id);
         if (ImGui::IsKeyPressed(ImGuiKey_Tab, false) && !readOnly) {
             graph_.addPopupGraphPos = hovered ? mg : graphViewCenter();
+            graph_.addLink = GraphView::AddLink::None;
             graph_.search.clear();
             graph_.searchSel = 0;
             graph_.focusSearch = true;
@@ -529,6 +548,17 @@ void App::drawNodeGraph() {
         if (s && graph_.linkPort >= 0 && graph_.linkPort < (int)s->def->outputs.size()) {
             const ImVec2 sp = nodePos(*s);
             bezier(toScreen(sp.x + kNodeW, sp.y + pinY(graph_.linkPort)), mouse, dataTypeColor(s->def->outputs[(size_t)graph_.linkPort].type), lw);
+        }
+    } else if (graph_.addLink != GraphView::AddLink::None && ImGui::IsPopupOpen("##add_node")) {
+        // the wire that was dropped stays while the popup offers what to put at its end
+        const bool after = graph_.addLink == GraphView::AddLink::AfterOutput;
+        const Node* n = gp->findByName(graph_.addLinkNode);
+        const size_t ports = !n ? 0 : after ? n->def->outputs.size() : n->def->inputs.size();
+        if (n && graph_.addLinkPort >= 0 && (size_t)graph_.addLinkPort < ports) {
+            const ImVec2 np = nodePos(*n);
+            const ImVec2 pin = toScreen(np.x + (after ? kNodeW : 0.0f), np.y + pinY(graph_.addLinkPort)), end = toScreen(graph_.addPopupGraphPos.x, graph_.addPopupGraphPos.y);
+            const DataType ty = after ? n->def->outputs[(size_t)graph_.addLinkPort].type : n->def->inputs[(size_t)graph_.addLinkPort].type;
+            bezier(after ? pin : end, after ? end : pin, dataTypeColor(ty, 0.85f), lw);
         }
     } else if (graph_.mode == Mode::LinkFromInput) {
         const Node* d = gp->find(graph_.linkNode);
@@ -820,12 +850,53 @@ void App::graphNodeContextMenu() {
 }
 
 void App::graphAddNodePopup() {
-    ImGui::SetNextWindowSizeConstraints(ImVec2(320, 0), ImVec2(460, 520));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(graph_.addLink == GraphView::AddLink::None ? 320.0f : 440.0f, 0), ImVec2(520, 520)); // room for the port names
     if (!ImGui::BeginPopup("##add_node")) return;
     Graph& g = viewGraph();
+    using AddLink = GraphView::AddLink;
+    // The pin a dropped wire came from. It can be gone by now (MCP edits, undo): then this is a plain add-node popup.
+    const Node* linkNode = graph_.addLink == AddLink::None ? nullptr : g.findByName(graph_.addLinkNode);
+    const bool after = graph_.addLink == AddLink::AfterOutput;
+    if (linkNode && (graph_.addLinkPort < 0 || graph_.addLinkPort >= (int)(after ? linkNode->def->outputs.size() : linkNode->def->inputs.size()))) linkNode = nullptr;
+    if (!linkNode) graph_.addLink = AddLink::None;
+    const DataType linkType = !linkNode ? DataType::None : after ? linkNode->def->outputs[(size_t)graph_.addLinkPort].type : linkNode->def->inputs[(size_t)graph_.addLinkPort].type;
+    // The port of a node type the wire would go to: its first input (after an output) or output (before an input) of that type.
+    const auto linkPort = [&](const NodeTypeDef& d) {
+        const auto& ports = after ? d.inputs : d.outputs;
+        for (size_t k = 0; k < ports.size(); ++k)
+            if (ports[k].type == linkType) return (int)k;
+        return -1;
+    };
     auto create = [&](const NodeTypeDef* d) {
+        const std::string parent = viewParentPath();
+        if (linkNode) {
+            // One edit (one undo step): the node, placed so that its pin is where the wire was dropped, and the wire.
+            const int port = linkPort(*d);
+            if (port < 0) return;
+            const float x = graph_.addPopupGraphPos.x - (after ? 0.0f : kNodeW), y = graph_.addPopupGraphPos.y - pinY(port);
+            // The wire names the new node, so the name is chosen here (as the graph would: the type's short name and a number).
+            const std::string stem = d->name.substr(d->name.find('.') == std::string::npos ? 0 : d->name.find('.') + 1);
+            std::string name;
+            for (int k = 1; name.empty() || g.findByName(name); ++k) name = stem + std::to_string(k);
+            json make = {{"op", "create"}, {"type", d->name}, {"name", name}, {"position", json::array({std::round(x), std::round(y)})}};
+            json wire = {{"op", "connect"}};
+            if (after) wire.update({{"from", Session::nodePath(*linkNode)}, {"from_output", graph_.addLinkPort}, {"to", name}, {"to_input", port}});
+            else wire.update({{"from", name}, {"from_output", port}, {"to", Session::nodePath(*linkNode)}, {"to_input", graph_.addLinkPort}});
+            if (!parent.empty()) make["parent"] = wire["parent"] = parent;
+            const std::string other = linkNode->name; // (linkNode must not be used after run)
+            CommandResult r;
+            if (run("edit_graph", {{"operations", json::array({make, wire})}}, &r)) {
+                if (const Node* n = viewGraph().findByName(name)) {
+                    select(n->id);
+                    status(after ? "Created " + n->name + " after " + other : "Created " + n->name + " before " + other);
+                }
+            }
+            graph_.addLink = AddLink::None;
+            ImGui::CloseCurrentPopup();
+            return;
+        }
         json args = {{"type", d->name}, {"position", json::array({std::round(graph_.addPopupGraphPos.x), std::round(graph_.addPopupGraphPos.y)})}};
-        if (const std::string parent = viewParentPath(); !parent.empty()) args["parent"] = parent;
+        if (!parent.empty()) args["parent"] = parent;
         // Houdini-style: wire the single selected node into the new node's first matching input.
         if (selection.size() == 1 && !d->inputs.empty()) {
             const Node* src = g.find(*selection.begin());
@@ -840,7 +911,15 @@ void App::graphAddNodePopup() {
         }
         ImGui::CloseCurrentPopup();
     };
-    ImGui::TextDisabled("Add node");
+    if (linkNode) {
+        const PortDef& pd = after ? linkNode->def->outputs[(size_t)graph_.addLinkPort] : linkNode->def->inputs[(size_t)graph_.addLinkPort];
+        ImGui::TextDisabled("Add node %s %s.%s", after ? "after" : "before", linkNode->name.c_str(), pd.name.c_str());
+        ImGui::SameLine();
+        ImGui::TextColored(dataTypeColorV(linkType), "(%s)", dataTypeName(linkType));
+    } else {
+        ImGui::TextDisabled("Add node");
+    }
+    testRecord(linkNode ? (after ? "add:after" : "add:before") : "add:plain");
     if (graph_.focusSearch) {
         ImGui::SetKeyboardFocusHere();
         graph_.focusSearch = false;
@@ -849,7 +928,17 @@ void App::graphAddNodePopup() {
     if (ImGui::InputTextWithHint("##search", "search name, label or description", &graph_.search)) graph_.searchSel = 0;
     testRecord("add:search");
     const std::string q = lower(graph_.search);
-    const auto all = NodeRegistry::instance().all();
+    auto all = NodeRegistry::instance().all();
+    if (linkNode) {
+        all.erase(std::remove_if(all.begin(), all.end(), [&](const NodeTypeDef* d) { return linkPort(*d) < 0; }), all.end());
+        if (all.empty()) ImGui::TextDisabled("No node type connects to %s", dataTypeName(linkType));
+    }
+    // What a row adds when the popup wires the node: the port the wire goes to.
+    const auto portNote = [&](const NodeTypeDef& d) {
+        if (!linkNode) return d.name;
+        const int k = linkPort(d);
+        return d.name + (after ? "  > " + d.inputs[(size_t)k].name : "  " + d.outputs[(size_t)k].name + " >");
+    };
     if (!q.empty()) {
         std::vector<std::pair<int, const NodeTypeDef*>> hits;
         for (const NodeTypeDef* d : all)
@@ -871,7 +960,7 @@ void App::graphAddNodePopup() {
                 if (ImGui::Selectable(d->label.c_str(), selected)) create(d);
                 if (selected && (ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_UpArrow))) ImGui::SetScrollHereY(0.5f);
                 ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.5f + 20);
-                ImGui::TextDisabled("%s", d->name.c_str());
+                ImGui::TextDisabled("%s", portNote(*d).c_str());
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", d->description.c_str());
                 ImGui::PopID();
             }
@@ -900,7 +989,7 @@ void App::graphAddNodePopup() {
                 const bool flat = sub.empty();
                 if (!flat && !ImGui::BeginMenu(sub.c_str())) continue;
                 for (const NodeTypeDef* d : defs) {
-                    if (ImGui::MenuItem(d->label.c_str(), d->name.c_str())) create(d);
+                    if (ImGui::MenuItem(d->label.c_str(), portNote(*d).c_str())) create(d);
                     if (ImGui::IsItemHovered()) {
                         ImGui::BeginTooltip();
                         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
