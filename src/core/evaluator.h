@@ -140,6 +140,9 @@ private:
 
     void refreshAnalysis();
     void resetAnalysis();
+    void clearStamps();
+    bool externalChanged() const;
+    uint64_t evalContentStamp(const Node& n) const;
     const Analysis& analyse(NodeId id, int depth);
     ParamInfo paramInfo(const Node& n, size_t k);
     Evaluator& bindChild(const Node& c, const std::vector<ParamInfo>& pinfo, bool baseTime);
@@ -166,6 +169,7 @@ private:
     uint64_t analysedRevision_ = 0;
     uint64_t analysedUid_ = 0;
     std::unordered_map<NodeId, Analysis> analysis_;
+    std::vector<std::pair<NodeId, uint64_t>> stamped_; // nodes with NodeTypeDef::contentStamp analysed in this revision
     std::unordered_map<CacheKey, CacheEntry, CacheKeyHash> cache_;
     std::unordered_map<NodeId, NodeStatus> status_;
     std::unordered_map<NodeId, std::shared_ptr<void>> state_;

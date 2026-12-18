@@ -12,6 +12,8 @@ using namespace vfx;
 namespace {
 
 int gCooks = 0; // incremented by every test node cook
+uint64_t gExternalStamp = 1;
+float gExternalValue = 0.25f;
 
 // test.value: image whose red channel is `value`; test.add: sums two images; test.fail: always errors;
 // test.points: N points; test.sim: counter simulation; test.wrangle / test.pixel: snippet hosts.
@@ -145,6 +147,20 @@ struct RegisterTestNodes {
             d.params = {P::Float("frame", 0)};
             d.time = TimeBehavior::Independent;
             d.cook = [](CookContext& ctx) { ctx.setOutput(ctx.imageAt(0, ctx.params().d("frame"))); };
+            r.add(d);
+        }
+        {
+            NodeTypeDef d;
+            d.name = "test.external";
+            d.outputs = {imageOut()};
+            d.params = {P::File("file", "")};
+            d.contentStamp = [](const Node&, const std::function<const ParamValue&(std::string_view)>& param) -> uint64_t {
+                return param("file").s.empty() ? 0ull : gExternalStamp;
+            };
+            d.cook = [](CookContext& ctx) {
+                ++gCooks;
+                ctx.setOutput(std::make_shared<Image>(2, 2, Vec4(gExternalValue, 0, 0, 1)));
+            };
             r.add(d);
         }
     }
@@ -711,4 +727,31 @@ TEST_CASE("REQ-EVAL-007: a simulation refuses to step more than kMaxSimSteps fra
     Evaluator ev(&g);
     CHECK_THROWS_WITH_AS(ev.cook(s.id, 0, 900000), doctest::Contains("steps"), CookError);
     CHECK(red(ev, s, 3) == doctest::Approx(3));
+}
+
+TEST_CASE("REQ-EVAL-002: contentStamp invalidates a node and its downstream when external state changes") {
+    Graph g;
+    Node& ext = g.addNode("test.external");
+    g.setParam(ext.id, "file", "virtual.png");
+    Node& add = g.addNode("test.add");
+    g.setParam(add.id, "offset", 1.0f);
+    g.connect(ext.id, 0, add.id, 0);
+    Evaluator ev(&g);
+
+    gExternalStamp = 10;
+    gExternalValue = 0.25f;
+    gCooks = 0;
+    CHECK(red(ev, add) == doctest::Approx(1.25f));
+    CHECK(gCooks == 2);
+    const uint64_t sig1 = ev.signature(add.id);
+    // Unchanged stamp: cache hit, no recook.
+    CHECK(red(ev, add) == doctest::Approx(1.25f));
+    CHECK(gCooks == 2);
+    CHECK(ev.signature(add.id) == sig1);
+    // Stamp changes without touching the graph: both nodes recook with a new signature.
+    gExternalStamp = 11;
+    gExternalValue = 0.75f;
+    CHECK(ev.signature(add.id) != sig1);
+    CHECK(red(ev, add) == doctest::Approx(1.75f));
+    CHECK(gCooks == 4);
 }

@@ -5,10 +5,13 @@
 
 #include "core/image_io.h"
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <regex>
 #include <set>
+
+#include "core/image_io.h"
 
 using namespace vfx;
 namespace fs = std::filesystem;
@@ -449,12 +452,41 @@ TEST_CASE("REQ-SESSION-009: the built-in guides only mention things that exist")
     CHECK(Session::guide("expressions").find("curlnoise") != std::string::npos); // function list is generated from the compiler
     // Second-phase workflows have their sections (liquids, complete-effect preview, quality, GPU renderer).
     const std::string wf = Session::guide("workflows");
-    for (const char* key : {"## Liquids", "sim.liquid", "geo.particlesurface", "sim.ripple", "vol.frommesh", "geo.isosurface", "## Previewing the complete effect",
+    for (const char* key : {"## External and AI-generated images", "img.load", "## Liquids", "sim.liquid", "geo.particlesurface", "sim.ripple", "vol.frommesh", "geo.isosurface", "## Previewing the complete effect",
                             "fx.scene", "fx.timeshift", "img.renderscene", "out.effect", "M_FX_", "## Quality", "vol.upres", "img.bloom", "img.tonemap", "img.grade",
                             "## GPU renderer", "set_renderer", "renderer_note", "follow_frame"})
         CHECK_MESSAGE(wf.find(key) != std::string::npos, key);
     CHECK(Session::findCommand("set_renderer") != nullptr);
+    CHECK(Session::serverInstructions().find("img.load") != std::string::npos);
     CHECK(Session::serverInstructions().size() < 1200);
+}
+
+TEST_CASE("REQ-IMG-013: img.load inside a subnet reloads via a promoted file parameter when overwritten") {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "vfxtool_test_subnet_img_reload";
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "motif.png").string();
+    ImageWriteOptions o;
+    o.format = ImageFileFormat::PNG16;
+    REQUIRE(writeImageFile(path, Image(4, 4, Vec4(0.25f, 0.5f, 0.75f, 1.0f)), o));
+
+    Session s;
+    run(s, "edit_graph", {{"operations", json::array({
+        {{"op", "create"}, {"type", "img.load"}, {"name", "ld"}, {"params", {{"file", path}, {"srgb_to_linear", false}}}},
+        {{"op", "create"}, {"type", "img.invert"}, {"name", "inv"}, {"inputs", {{"image", "ld"}}}},
+        {{"op", "collapse"}, {"nodes", json::array({"ld", "inv"})}, {"name", "sub"}},
+        {{"op", "promote"}, {"node", "sub/ld"}, {"param", "file"}, {"name", "motif_file"}},
+    })}});
+    json first = run(s, "sample_image", {{"node", "sub"}, {"uvs", json::array({json::array({0.5, 0.5})})}});
+    CHECK(first["values"][0][0].get<double>() == doctest::Approx(0.75).epsilon(1e-3));
+
+    const auto prevTime = std::filesystem::last_write_time(path);
+    REQUIRE(writeImageFile(path, Image(8, 8, Vec4(0.9f, 0.1f, 0.2f, 1.0f)), o));
+    std::filesystem::last_write_time(path, prevTime + std::chrono::seconds(2));
+
+    json second = run(s, "sample_image", {{"node", "sub"}, {"uvs", json::array({json::array({0.5, 0.5})})}});
+    CHECK(second["width"] == 8);
+    CHECK(second["values"][0][0].get<double>() == doctest::Approx(0.1).epsilon(1e-3));
+    std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("REQ-SESSION-010: data access commands") {

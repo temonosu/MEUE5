@@ -106,7 +106,8 @@ bool SessionMcpBackend::getPrompt(const std::string& name, const json& arguments
         result["messages"] = userMessage(
             "Create this VFX asset for Unreal Engine 5 using the VFXTool tools: " + what +
             "\n\nProcess:\n1. Read get_guide (overview, then workflows) and check list_recipes for a close starting point.\n"
-            "2. Look up the node types you need with list_node_types / describe_node_type.\n"
+            "2. Look up the node types you need with list_node_types / describe_node_type. If the effect needs hand-drawn or ornate motifs "
+            "(magic circles, runes, emblems, decals) and you have an image-generation tool, generate and save the image, then bring it in with img.load.\n"
             "3. Build the network with edit_graph, then verify with inspect_node and render_preview "
             "(use frames for a contact sheet when it is animated, tile: 2 for tiling textures).\n"
             "4. Iterate on parameters until it looks right; explain the key parameters I can tweak.\n"

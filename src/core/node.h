@@ -101,6 +101,12 @@ struct NodeTypeDef {
     // and must depend only on the node's stored parameters and on state it caches itself. Exceptions
     // count as false.
     std::function<bool(const Node&)> timeDependent;
+    // Optional external-state fingerprint (e.g. on-disk file size and modification time for file readers).
+    // Mixed into the node's signature and re-checked before reusing cached analysis so external edits
+    // invalidate the node and everything downstream. `param(name)` returns the stored parameter with
+    // links to outer containers already followed. Must be cheap and must not cook anything; exceptions
+    // fall back to 0.
+    std::function<uint64_t(const Node&, const std::function<const ParamValue&(std::string_view)>& param)> contentStamp;
     // Containers and interface nodes (docs/spec/16-subnets-assets-loops.md). A container node gets an
     // inner graph and a per-instance copy of this definition whose ports come from the interface nodes
     // inside and whose parameters are these plus the promoted ones.

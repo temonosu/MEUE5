@@ -35,10 +35,14 @@ parameter and everything downstream updates.
    `inputs` maps an input port (its name from `describe_node_type`, or its index as "0") to the
    source node, `"node.output"` for a specific output, or a list for multi inputs. Parameters not
    mentioned keep their defaults, and results list only the non-default ones.
-3. Verify: `inspect_node` (numbers: counts, bounds, value ranges) and `render_preview`
+3. When an effect needs hand-drawn, illustrative or ornate motifs (magic circles, runes, emblems,
+   stylised decals) that are awkward to build procedurally and you have an image-generation tool,
+   generate the image, save it to disk and load it with `img.load` (then colourise, warp, pack or
+   composite it with procedural nodes; see `workflows`).
+4. Verify: `inspect_node` (numbers: counts, bounds, value ranges) and `render_preview`
    (a picture; use `frames` for a contact sheet of an animation, `tile: 2` to check seams).
-4. Iterate with `set_params`. `undo` reverts a bad step.
-5. Finish with an `out.*` node per asset and `export_assets`, then tell the user to run the
+5. Iterate with `set_params`. `undo` reverts a bad step.
+6. Finish with an `out.*` node per asset and `export_assets`, then tell the user to run the
    generated `import_to_unreal.py` inside the Unreal Editor.
 
 ## Time
@@ -166,6 +170,27 @@ dome with `geo.sphere {v_range}`), `geo.sweep` over a curve (`geo.spiral`, `geo.
 Shape them with `geo.twist`, `geo.bend`, `geo.taper`, `geo.mountain`; write fades with
 `geo.color {mode: "ramp", source: "uv_x"}` (vertex colour + Alpha). Export with `out.mesh`.
 Preview with `render_preview {blend: "additive", texture: "<image node>"}`.
+)MD"},
+    {"External and AI-generated images", R"MD(Procedural nodes excel at tileable noise, simulations, flow maps, dissolve masks and effect meshes,
+whereas ornate, hand-drawn or illustrative motifs (magic circles, runes, emblems, calligraphic or
+stylised decals, bespoke silhouettes) are often better authored as images. If you have an
+image-generation tool, generate the asset yourself, save it to disk (e.g. under the project's
+`textures/` folder), and bring it into the graph with `img.load` (PNG / JPG / TGA / BMP / HDR /
+EXR, up to 8192 px; relative paths resolve against the project directory).
+Authoring tips for VFXTool / UE5:
+- Prefer a transparent PNG or a high-contrast white/greyscale motif on a pure black (`#000000`)
+  background: convert luminance to alpha with `img.shuffle` / `img.levels` / `img.threshold`, and
+  recolour freely with `img.ramp`.
+- Leave padding around sprites and decals so edges do not clip. For seamless textures, prompt for
+  tiling and check seams with `render_preview {tile: 2}` (blend seams with `img.maketileable` if needed).
+- Colour space: keep `img.load {srgb_to_linear: true}` for colour artwork; set `false` for data
+  maps (masks, height, normal maps).
+- Combine with procedural nodes (`img.levels`, `img.ramp`, `img.noisewarp`, `img.normalmap`,
+  `img.bloom`, `img.toon`, `img.channelpack`) and feed into `fx.sprite`, `fx.decal`, `fx.mesh` or
+  export with `out.texture` / `out.effect`.
+`img.load` watches file size and modification time, so overwriting the same path automatically
+reloads the image and recooks downstream nodes when you next inspect, preview or export. Always
+pass a path that actually exists on disk rather than guessing a filename.
 )MD"},
     {"External meshes", R"MD(`geo.load` reads OBJ / glTF / GLB / FBX / PLY / STL. Animated glTF/FBX and numbered sequences
 (`mesh.$F4.obj`, `mesh.####.obj`) follow the project frame by default (`follow_frame`); static files cook
@@ -475,10 +500,12 @@ std::string Session::serverInstructions() {
     return "VFXTool: procedural VFX authoring for Unreal Engine 5 (Houdini-style node graph for textures, flipbooks, effect meshes, "
            "particles, vector fields). Workflow: list_recipes/apply_recipe or list_node_types + describe_node_type -> build with "
            "edit_graph -> check with inspect_node and render_preview -> add out.* nodes -> export_assets. Call get_guide "
-           "(topics: overview, expressions, workflows, subnets, export) before building something non-trivial. Parameters accept "
-           "expressions written as \"=expr\" ($F frame, $T seconds). Images: (0,0) is top-left, linear RGBA. Geometry: metres, Y-up. "
-           "Subnets, loops (flow.repeat, flow.foreach) and reusable assets (asset.<name>, list_assets) contain inner graphs: "
-           "address inner nodes by path (\"subnet1/noise1\") and list them with get_graph {parent}.";
+           "(topics: overview, expressions, workflows, subnets, export) before building something non-trivial. For hand-drawn/ornate "
+           "motifs (magic circles, runes, decals), generate an image with your own tool if available, save it, and load via img.load "
+           "(auto-reloads on overwrite). Parameters accept expressions written as \"=expr\" ($F frame, $T seconds). Images: (0,0) "
+           "is top-left, linear RGBA. Geometry: metres, Y-up. Subnets, loops (flow.repeat, flow.foreach) and reusable assets "
+           "(asset.<name>, list_assets) contain inner graphs: address inner nodes by path (\"subnet1/noise1\") and list them with "
+           "get_graph {parent}.";
 }
 
 } // namespace vfx

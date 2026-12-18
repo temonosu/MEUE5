@@ -916,7 +916,7 @@ std::vector<CommandDef> buildCommands() {
     add("get_guide", "Read the built-in guide",
         "Returns reference documentation written for agents. Topics: 'overview' (data model, conventions, how to work), 'expressions' "
         "(the expression/snippet language for parameters and wrangle nodes), 'workflows' (how to build common game VFX assets: "
-        "flipbooks, dissolve maps, flow maps, effect meshes, external meshes, vector fields, VAT, rigid bodies, liquids, complete-effect preview, quality, GPU renderer), 'subnets' (subnetworks, reusable assets, repeat and "
+        "flipbooks, dissolve maps, flow maps, effect meshes, external/AI-generated images, external meshes, vector fields, VAT, rigid bodies, liquids, complete-effect preview, quality, GPU renderer), 'subnets' (subnetworks, reusable assets, repeat and "
         "for-each loops), 'export' (getting assets into Unreal Engine 5).",
         schema({{"topic", sEnum({"overview", "expressions", "workflows", "subnets", "export"}, "Guide topic (default overview).")}}), true, false, true, cmdGetGuide);
 

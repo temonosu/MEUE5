@@ -4,6 +4,7 @@
 #include "core/image_io.h"
 #include "core/parallel.h"
 
+#include <chrono>
 #include <filesystem>
 #include <set>
 
@@ -191,8 +192,43 @@ TEST_CASE("REQ-IMG-013: img.load reads files written by writeImageFile") {
     CHECK(maxAbsDiff(*t.image(ld), *ref) == 0.0f);
     std::filesystem::current_path(cwd);
     // missing / empty file -> error
-    t.set(ld, "file", (dir / "does_not_exist.png").string());
-    CHECK(t.cookError(ld).find("does_not_exist") != std::string::npos);
+    const std::string late = (dir / "late_created.png").string();
+    std::error_code rmEc;
+    std::filesystem::remove(late, rmEc);
+    t.set(ld, "file", late);
+    CHECK(t.cookError(ld).find("late_created") != std::string::npos);
+
+    // Creating the missing file at the same path recovers automatically on the next cook.
+    Image imgA(4, 4, Vec4(0.2f, 0.4f, 0.6f, 1.0f));
+    Image imgB(6, 4, Vec4(0.8f, 0.1f, 0.3f, 1.0f));
+    ImageWriteOptions o16;
+    o16.format = ImageFileFormat::PNG16;
+    REQUIRE(writeImageFile(late, imgA, o16));
+    Node& inv = filter(t, ld, "img.invert");
+    const uint64_t cooksBefore = t.eval.cookCount();
+    auto outA = t.image(inv);
+    CHECK(outA->width == 4);
+    CHECK(outA->at(0, 0).x == Approx(0.8f).epsilon(1e-3));
+    const uint64_t cooksAfterFirst = t.eval.cookCount();
+    CHECK(cooksAfterFirst > cooksBefore);
+
+    // Unchanged file: cache hit (neither img.load nor downstream recooks).
+    CHECK(t.image(inv)->at(0, 0).x == Approx(0.8f).epsilon(1e-3));
+    CHECK(t.eval.cookCount() == cooksAfterFirst);
+
+    // Overwriting the same path invalidates img.load and its downstream node automatically.
+    const auto prevTime = std::filesystem::last_write_time(late);
+    REQUIRE(writeImageFile(late, imgB, o16));
+    std::filesystem::last_write_time(late, prevTime + std::chrono::seconds(2));
+    auto outB = t.image(inv);
+    CHECK(outB->width == 6);
+    CHECK(outB->at(0, 0).x == Approx(0.2f).epsilon(1e-3));
+    CHECK(t.eval.cookCount() > cooksAfterFirst);
+
+    // Deleting the file afterwards fails the cook again.
+    std::filesystem::remove(late, rmEc);
+    CHECK(t.cookError(inv).find("late_created") != std::string::npos);
+
     t.set(ld, "file", "");
     CHECK(!t.cookError(ld).empty());
     std::filesystem::remove_all(dir);

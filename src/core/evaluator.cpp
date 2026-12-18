@@ -91,8 +91,38 @@ Evaluator::~Evaluator() = default;
 
 // ---------------------------------------------------------------- analysis (signature / time dependence)
 
+void Evaluator::clearStamps() {
+    stamped_.clear();
+    for (auto& [id, ch] : children_) ch->clearStamps();
+}
+
+uint64_t Evaluator::evalContentStamp(const Node& n) const {
+    if (!n.def->contentStamp) return 0;
+    try {
+        return n.def->contentStamp(n, [&](std::string_view name) -> const ParamValue& {
+            const int k = n.def->paramIndex(name);
+            if (k < 0) throw std::logic_error("internal error: contentStamp read unknown parameter '" + std::string(name) + "'");
+            return rawResolved(n, (size_t)k);
+        });
+    } catch (...) {
+        return 0;
+    }
+}
+
+bool Evaluator::externalChanged() const {
+    for (const auto& [id, prev] : stamped_) {
+        const Node* n = graph_->find(id);
+        if (!n || !n->def->contentStamp) return true;
+        if (evalContentStamp(*n) != prev) return true;
+    }
+    for (const auto& [id, ch] : children_)
+        if (ch->externalChanged()) return true;
+    return false;
+}
+
 void Evaluator::resetAnalysis() {
     analysis_.clear();
+    clearStamps();
     analysedRevision_ = graph_->revision();
     analysedUid_ = graph_->uid();
     // Drop status/state of nodes that no longer exist.
@@ -105,7 +135,7 @@ void Evaluator::resetAnalysis() {
 }
 
 void Evaluator::refreshAnalysis() {
-    if (analysedRevision_ == graph_->revision() && analysedUid_ == graph_->uid()) return;
+    if (analysedRevision_ == graph_->revision() && analysedUid_ == graph_->uid() && !externalChanged()) return;
     resetAnalysis();
 }
 
@@ -238,6 +268,11 @@ const Evaluator::Analysis& Evaluator::analyse(NodeId id, int depth) {
             a.ports |= up.ports;
             a.params |= up.params;
         }
+    }
+    if (n->def->contentStamp) {
+        const uint64_t stamp = evalContentStamp(*n);
+        h.u64(stamp);
+        stamped_.emplace_back(n->id, stamp);
     }
     const ProjectSettings& s = graph_->projectSettings();
     h.f64(s.fps).i32(s.frameStart).i32(s.frameEnd);
