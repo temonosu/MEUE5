@@ -10,7 +10,7 @@ Unreal Engine 5 向けのゲームエフェクト用アセットを手続き的�
 - **CLI**（`vfxtool-cli`）でスクリプトや CI から同じ操作をする。
 - **MCP サーバー**で AI エージェント（Claude Code、Cursor など）が同じ操作をする。GUI を開いたまま、エージェントの操作を見られる。
 
-炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->194<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
+炎・爆発・煙のフリップブック、斬撃やリボンのトレイル、デカール、破壊の VAT など <!-- gen:node_count -->194<!-- /gen:node_count --> 種のノードと、すぐに試せる <!-- gen:recipe_count -->41<!-- /gen:recipe_count --> 本のレシピ（作例）が付いている。
 
 ## 目次
 
@@ -104,7 +104,7 @@ py "<出力先の絶対パス>/import_to_unreal.py"
 次の一歩:
 
 - 別のレシピを開いてみる。一覧は `build/vfxtool-cli recipes`、または下の[レシピ一覧](#レシピ一覧)を見る。
-- 完成形のエフェクトを見るなら `explosion_complete`、`sword_trail_complete`、`magic_hit_complete` がよい。`wave_cannon_complete` には、着弾のインパクト演出とタイムラインも入っている。
+- 完成形のエフェクトを見るなら `explosion_complete`、`sword_trail_complete`、`magic_hit_complete` がよい。`wave_cannon_complete` には、着弾のインパクト演出とタイムラインも入っている。`elemental_projectile_complete` は詠唱・発射・飛翔・着弾の飛び道具一式で、プロジェクト設定のグローバル `ELEMENT`（0 火 / 1 氷 / 2 雷 / 3 毒）を変えるだけで属性が切り替わる。
 - ノードを足して自分で組むときは、`build/vfxtool-cli call get_guide` で使い方を読む。
 
 ## AI エージェントから使う（MCP）
@@ -176,10 +176,10 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 ## レシピ一覧
 
 <details>
-<summary><!-- gen:recipe_count -->40<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
+<summary><!-- gen:recipe_count -->41<!-- /gen:recipe_count --> 本のレシピ（クリックで開く）</summary>
 
 <!-- gen:recipes:begin -->
-`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（40 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
+`vfxtool-cli call list_recipes` の出力から `tools/gen_docs.py` が生成した一覧（41 件）。適用は GUI の Recipes メニュー、`apply_recipe`、または `vfxtool --recipe <name>`。説明はレシピに書かれた英語の原文の 1 文目。
 
 | name | タイトル | カテゴリ | 内容 |
 |---|---|---|---|
@@ -188,6 +188,7 @@ HTTP で GUI につなぐと、エージェントの操作が GUI の Activity �
 | `caustics_tile` | Caustics Tile | Flipbook | Seamlessly looping, tileable underwater caustics: two Worley F2-F1 layers evolving in opposite directions with loop_period (cells_a / cells_b) are turned into thin light lines, added, warped and baked into an 8x8 greyscale SubUV atlas T_Caustics_SubUV8x8 (256 px cells, each cell tiles). |
 | `dissolve_noise_pack` | Dissolve Noise Pack | Texture | A 512x512 tileable channel-packed mask texture T_DissolveNoisePack (linear, Masks compression): R = soft fbm clouds, G = Worley cells, B = horizontal streaks for U-panning, A = a full-range dissolve/erosion threshold map (fbm + cells, warped). |
 | `dust_shockwave_flipbook` | Ground Dust Shockwave Flipbook | Flipbook | A ground-level dust shockwave (landing impact / explosion base): a flat disc of dust on the ground is pushed outwards by a short burst of divergence (dust_sim source_expansion) against a closed floor (boundary_bottom = closed), so the dust rolls out hugging the ground; disturbance and MacCormack advection keep it lumpy. |
+| `elemental_projectile_complete` | Elemental Projectile (complete effect) | Effect | A cast-and-hit projectile whose element is one setting: the global ELEMENT (0 fire, 1 ice, 2 lightning, 3 poison) drives every colour (three steps per element: hot for small cores, main for bodies, deep for halos and rims; none is white, so the hue survives tone mapping) and the element-specific amounts. |
 | `energy_cannon_flow` | Fluid Energy Cannon (flow maps) | Effect | A wave-motion-cannon style energy jet whose plasma flows like a fluid: flow maps (img.flowmap along_u with curl-noise turbulence and a phase-noise channel) move the beam textures with two-phase flow on top of the scrolling UVs. |
 | `energy_scroll_textures` | Energy Scroll Textures | Texture | A tileable 512 px channel-packed set for UV-scrolling beams, trails and auras, T_EnergyScroll_Masks (linear, Masks): R = soft streaks along U, G = thin electric veins, B = wispy billow smoke, A = a soft cross-section mask along V. |
 | `explosion_complete` | Explosion (complete effect) | Effect | The whole explosion as it will look in the game, previewed in the tool: the baked smoke-sim fireball flipbook (blast_* nodes, 8x8 + motion vectors) on a sprite, an additive flash, a ground shock ring that expands and burns away with a glowing erosion edge, a scorch mark and glowing ground cracks projected onto the ground as decals (fx.decal: img.scorch with cooling embers, img.cracks growing out with erosion grow and a normal map; UE Deferred Decal materials), a fresnel / heat-haze shock dome, velocity-stretched sparks from a particle burst and a point-light flash lighting the ground, combined by explosion_fx with bloom and ACES (fx.scene env). |
